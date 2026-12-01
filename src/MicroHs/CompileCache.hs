@@ -1,6 +1,6 @@
 module MicroHs.CompileCache(
   CModule,
-  Cache, addWorking, getWorking, emptyCache, deleteFromCache, workToDone, addBoot, getBoots,
+  Cache, addWorking, clearWorking, getWorking, emptyCache, deleteFromCache, workToDone, addBoot, getBoots,
   cachedModules, cachedModuleNames, cachedNonPkgModuleNames,
   lookupCache, lookupCacheChksum, getImportDeps,
   addPackage, getCompMdls, getPathPkgs, getPkgs, getEmbedPkgs,
@@ -16,6 +16,7 @@ import MicroHs.Ident(showIdent)
 import qualified MicroHs.IdentMap as M
 import MicroHs.Package
 import MicroHs.TypeCheck(TModule(..), GlobTables, emptyGlobTables, mergeGlobTables, deleteModuleGlobTables, isInstId)
+import System.Directory(renameFile)
 import System.IO
 import System.IO.Serialize
 import System.IO.MD5(MD5CheckSum)
@@ -88,6 +89,9 @@ getBoots = boots
 getWorking :: Cache -> [IdentModule]
 getWorking = working
 
+clearWorking :: Cache -> Cache
+clearWorking c = c{ working = [] }
+
 addWorking :: IdentModule -> Cache -> Cache
 addWorking mn c =
   let ws = working c
@@ -155,13 +159,18 @@ cacheFormat = 1
 cacheHeader :: String -> BS.ByteString
 cacheHeader version = BS.pack $ "MicroHs cache, compiler " ++ version ++ ", format " ++ show cacheFormat ++ "\n"
 
+-- Write the cache atomically: fully write a temporary file, then
+-- rename it over the destination, so an interrupt or crash can never
+-- leave a truncated cache behind.
 saveCache :: String -> FilePath -> Cache -> IO ()
 saveCache version fn cash = do
   bs <- writeSerializedCompressedBS (forceCache cash)
-  h <- openBinaryFile fn WriteMode
+  let tmp = fn ++ ".tmp"
+  h <- openBinaryFile tmp WriteMode
   BS.hPut h (cacheHeader version)
   BS.hPut h bs
   hClose h
+  renameFile tmp fn
 
 data LoadedCache
   = NoCacheFile                         -- there is no cache file

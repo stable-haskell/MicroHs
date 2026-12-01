@@ -23,7 +23,7 @@ module System.Directory(
 --  , getExecSearchPath
 
   , removeFile
---  , renameFile
+  , renameFile
 --  , renamePath
   , copyFile
 --  , copyFileWithMetadata
@@ -81,13 +81,14 @@ import Foreign.C.String
 import Foreign.Marshal.Alloc
 import Foreign.Ptr
 import System.IO
-import System.IO.Error(ioError)
+import System.IO.Error(catchIOError, ioError)
 import System.Environment
 
 data DIR
 data Dirent
 
 foreign import ccall "remove"   c_remove   :: CString -> IO Int
+foreign import ccall "rename"   c_rename   :: CString -> CString -> IO Int
 foreign import ccall "opendir"  c_opendir  :: CString -> IO (Ptr DIR)
 foreign import ccall "closedir" c_closedir :: Ptr DIR -> IO Int
 foreign import ccall "readdir"  c_readdir  :: Ptr DIR -> IO (Ptr Dirent)
@@ -105,6 +106,16 @@ foreign import ccall "get_file_size"     c_getFileSize      :: CString -> IO Int
 -- OK on Windows
 removeFile :: FilePath -> IO ()
 removeFile fn = throwErrnoIfMinus1_ "removeFile" $ withCAString fn c_remove
+
+-- Atomically replace 'new' with 'old'. On Windows 'rename' fails if
+-- 'new' already exists, so remove it first.
+renameFile :: FilePath -> FilePath -> IO ()
+renameFile old new = do
+  when _isWindows $ removeFile new `catchIOError` \ _ -> return ()
+  throwErrnoIfMinus1_ "renameFile" $
+    withCAString old $ \ cold ->
+    withCAString new $ \ cnew ->
+    c_rename cold cnew
 
 -- OK on Windows
 doesFileExist :: FilePath -> IO Bool

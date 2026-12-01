@@ -1094,6 +1094,41 @@ bootExportable (Instance _ ms bs) = null ms && null bs
 bootExportable StandDeriving{} = False
 bootExportable _ = True
 
+-- A .hs-boot file may declare a record selector as a plain value
+-- signature (e.g. `fld :: T -> a`), whereas the real module defines it
+-- under the HasField getter name (e.g. `get$.T.fld`). Emit a plain-name
+-- alias for every unambiguous record selector, so modules compiled
+-- against the .hs-boot file link against the real module.
+-- Under DuplicateRecordFields several selectors can share one field name;
+-- those get no alias (picking one silently would be unsound), and if a
+-- .hs-boot file needs one of them the link fails loudly instead of
+-- running the wrong selector. Only the "get$.<tycon>." prefix is split
+-- off, so field names containing '.' (e.g. symbolic fields) survive.
+addBootSelAliases :: [EDef] -> [EDef]
+addBootSelAliases ds = ds ++ concatMap mkAlias (M.toList fldMap)
+  where
+    fldMap :: M.Map [(Ident, EType)]
+    fldMap = M.fromListWith (++) [ (fld, [(sel, ty)]) | (sel, fld, ty) <- sels ]
+    sels = [ (sel, fld, ty) | Sign [sel] ty <- ds, Just fld <- [selField sel] ]
+    selField sel =
+      case splitPrefix (getPrefix ++ ".") (unIdent sel) of
+        Just rest ->
+          case break (== '.') rest of
+            (_, '.':fld) | not (null fld) -> Just (mkIdentSLoc (getSLoc sel) fld)
+            _ -> Nothing
+        Nothing -> Nothing
+    splitPrefix pfx s | pfx `isPrefixOf` s = Just (drop (length pfx) s)
+                      | otherwise          = Nothing
+    mkAlias (fld, [(sel, ty)])
+      | fld `notElem` defined = [Sign [fld] ty, Fcn fld (eEqns [] (EVar sel))]
+    mkAlias _ = []
+    defined = concatMap defName ds
+    defName (Fcn i _) = [i]
+    defName (PatBind p _) = patVars p
+    defName (Sign is _) = is
+    defName (Pattern (i, _) _ _) = [i]
+    defName _ = []
+
 setDefault :: [EDef] -> T ()
 setDefault defs = do
   tys <- gets typeTable
@@ -1158,7 +1193,10 @@ tcExpandClassInst flags impt dst = do
   res <- concat <$> mapM expandInst dsd                        -- Expand all instance definitions
   dumpIf flags DexpandInst $
     tcTrace' $ "expanded:\n" ++ showEDefs res
-  return res
+  -- Plain-name aliases for .hs-boot record selectors (ImpNormal only).
+  case impt of
+    ImpBoot -> return res
+    ImpNormal -> return $ addBootSelAliases res
 
 -- Check&rename the given kinds, also insert the type variables in the symbol table.
 withVks :: forall a . HasCallStack => [IdKind] -> ([IdKind] -> T a) -> T a

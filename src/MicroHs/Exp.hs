@@ -3,7 +3,7 @@
 -- See LICENSE file for full license.
 module MicroHs.Exp(
   Exp(..),
-  substExp,
+  substExp, substExpMany,
   app2, app3,
   allVarsExp, freeVars,
   lams, apps,
@@ -13,7 +13,9 @@ module MicroHs.Exp(
 import qualified Prelude(); import MHSPrelude
 import Data.Char
 import Data.List
+import Data.Maybe(fromMaybe, isJust, isNothing)
 import MicroHs.Ident
+import qualified MicroHs.IdentMap as M
 import MicroHs.Expr(Lit(..), PrimOp(..), showLit, CType(..), lPrim)
 import MicroHs.List
 import Mhs.Text.PrettyPrint.HughesPJLiteClass
@@ -78,6 +80,32 @@ substExp si se ae =
                else
                    Lam i (substExp si se e)
     Lit _ -> ae
+
+-- Capture-avoiding simultaneous substitution of many variables.
+-- Traverses the expression once instead of once per variable.
+substExpMany :: M.Map Exp -> Exp -> Exp
+substExpMany mp ae
+  | M.null mp = ae
+  | otherwise = go mp ae
+  where
+    rngVars = M.fromList [ (v, ()) | e <- M.elems mp, v <- freeVars e ]
+    go m e =
+      case e of
+        Var i -> fromMaybe e (M.lookup i m)
+        App f a -> App (go m f) (go m a)
+        Lit _ -> e
+        Lam i b ->
+          let m' = M.delete i m
+          in  if M.null m' then e
+              else if isJust (M.lookup i rngVars) then
+                let fb = allVarsExp b
+                    j = head [ v | n <- enumFrom (0::Int),
+                                   let { v = mkIdent ("a" ++ show n) },
+                                   isNothing (M.lookup v m'), isNothing (M.lookup v rngVars),
+                                   v `notElem` fb ]
+                in  Lam j (go m' (substExp i (Var j) b))
+              else
+                Lam i (go m' b)
 
 -- This naive freeVars seems to be the fastest.
 freeVars :: Exp -> [Ident]

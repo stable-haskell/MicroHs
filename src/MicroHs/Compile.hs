@@ -75,7 +75,9 @@ compileMany :: Flags -> [IdentModule] -> Cache -> IO Cache
 compileMany flags mns ach = do
   execStateIO (do mapM_ (loadPkg flags) (preload flags)
                   mapM_ (loadEmbedPkg flags) Embed.packages
-                  mapM_ (compileModuleCached flags ImpNormal) mns)
+                  mapM_ (compileModuleCached flags ImpNormal) mns
+                  loadBoots flags
+                  loadDependencies flags)
               ach
 
 loadEmbedded :: Flags -> Cache -> IO Cache
@@ -241,7 +243,16 @@ compileModule flags impt mn pathfn file = do
     liftIO $ putStrLn $ "loaded " ++ showIdent mn ++ " (" ++ pathfn ++ ")"
 
   case impt of
-    ImpNormal -> modify $ workToDone (cmdl, map snd imported, chksum)
+    ImpNormal -> do
+      hadBoots <- not . null <$> gets getBoots
+      modify $ workToDone (cmdl, map snd imported, chksum)
+      -- Checkpoint the cache mid-build so long .hs-boot builds keep
+      -- their progress if interrupted. saveCache is atomic, so a
+      -- crash can never leave a truncated cache behind.
+      c' <- get
+      when (writeCache flags && null (getBoots c') &&
+            (hadBoots || length (cachedNonPkgModuleNames c') `rem` 120 == 0)) $
+        liftIO $ saveCache mhsVersion (cacheName flags) (clearWorking c')
     ImpBoot   -> return ()
   -- It is possible to do a GC with reductions (System.Mem.performGCWithReduction)
   -- here, after the first module has been compiled.  By then many CAFs and partial
