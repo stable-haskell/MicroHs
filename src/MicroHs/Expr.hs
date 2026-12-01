@@ -5,7 +5,7 @@ module MicroHs.Expr(
   ImportSpec(..),
   ImportItem(..),
   ImpType(..),
-  EDef(..), showEDefs,
+  EDef(..), TypeEqn(..), showEDefs,
   Deriving(..), DerStrategy(..), doNotDerive,
   Expr(..), eLam, eLamWithSLoc, eEqn, oneAlt, eEqns, showExpr, eqExpr,
   XTCState,
@@ -105,7 +105,20 @@ data EDef
   -- because then we cannot bootstrap with Hugs.
   -- So instead we use dummy placeholder type and then use unsafeCoerce for the values.
   | SetTCState XTCState
+  | TypeFam LHS (Maybe EKind) [Bool] (Maybe [TypeEqn])
+  | TypeInst [IdKind] Ident [EType] EType
+  | DataFam LHS (Maybe EKind)
+  | DataInst Bool [IdKind] Ident [EType] [Constr] [Deriving]
   deriving (Show)
+
+-- One closed type family equation: '[forall vs. ] F pats = rhs'.
+-- A dedicated datatype (rather than a bare triple) so the NFData instance
+-- does not need tuples beyond pairs (see hugs/MHSPrelude.hs).
+data TypeEqn = TypeEqn [IdKind] [EType] EType
+  deriving (Show)
+
+instance NFData TypeEqn where
+  rnf (TypeEqn a b c) = rnf a `seq` rnf b `seq` rnf c
 
 instance NFData EDef where
   rnf (Data a b c) = rnf a `seq` rnf b `seq` rnf c
@@ -126,6 +139,10 @@ instance NFData EDef where
   rnf (StandDeriving a b c) = rnf a `seq` rnf b `seq` rnf c
   rnf (DfltSign a b) = rnf a `seq` rnf b
   rnf (SetTCState a) = seq a ()
+  rnf (TypeFam a b c d) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d
+  rnf (TypeInst a b c d) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d
+  rnf (DataFam a b) = rnf a `seq` rnf b
+  rnf (DataInst a b c d e f) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d `seq` rnf e `seq` rnf f
 
 data XTCState
 instance Eq XTCState where _ == _  =  True
@@ -308,6 +325,7 @@ instance NFData Con where
 data Listish
   = LList [Expr]
   | LCompr Expr [EStmt]
+  | LParCompr Expr [[EStmt]]   -- parallel list comprehension, desugared in TypeCheck
   | LFrom Expr
   | LFromTo Expr Expr
   | LFromThen Expr Expr
@@ -317,6 +335,7 @@ data Listish
 instance NFData Listish where
   rnf (LList a) = rnf a
   rnf (LCompr a b) = rnf a `seq` rnf b
+  rnf (LParCompr a b) = rnf a `seq` rnf b
   rnf (LFrom a) = rnf a
   rnf (LFromTo a b) = rnf a `seq` rnf b
   rnf (LFromThen a b) = rnf a `seq` rnf b
@@ -336,6 +355,8 @@ conArity (ConSyn _ n _) = n
 conFields :: Con -> [FieldName]
 conFields (ConData _ _ fs) = fs
 conFields (ConNew _ fs) = fs
+-- Record pattern synonyms stash their field names in the matcher's tuple.
+conFields (ConSyn _ _ (ETuple (_ : es), _)) = [ f | EVar f <- es ]
 conFields ConSyn{} = []
 
 instance Eq Con where
@@ -652,6 +673,10 @@ instance HasLoc EDef where
   getSLoc (Infix _ is) = getSLoc is
   getSLoc (Instance t _ _) = getSLoc t
   getSLoc (StandDeriving _ _ t) = getSLoc t
+  getSLoc (TypeFam (i, _) _ _ _) = getSLoc i
+  getSLoc (TypeInst _ i _ _) = getSLoc i
+  getSLoc (DataFam (i, _) _) = getSLoc i
+  getSLoc (DataInst _ _ i _ _ _) = getSLoc i
   getSLoc _ = error "HasLoc EDef: unimplemented"
 
 -- Approximate location; only identifiers and literals carry a location
@@ -702,6 +727,7 @@ instance HasLoc Con where
 instance HasLoc Listish where
   getSLoc (LList es) = getSLoc es
   getSLoc (LCompr e _) = getSLoc e
+  getSLoc (LParCompr e _) = getSLoc e
   getSLoc (LFrom e) = getSLoc e
   getSLoc (LFromTo e _) = getSLoc e
   getSLoc (LFromThen e _) = getSLoc e
@@ -761,7 +787,7 @@ subst s =
         EQLit _ _ _ -> ae
         ETuple ts -> ETuple (map sub ts)
         EOper t1 its -> EOper (sub t1) (map (second sub) its)
-        EListish (LList [t]) -> EListish (LList [sub t])
+        EListish (LList ts) -> EListish (LList (map sub ts))
         EParen t -> EParen (sub t)
         _ -> error $ "subst unimplemented " ++ showExpr ae
   in sub
@@ -807,6 +833,10 @@ allVarsBind' abind =
     Sign is _ -> (is ++)
     DfltSign i _ -> (i:)
     Infix _ _ -> id
+    TypeFam{} -> id
+    TypeInst{} -> id
+    DataFam{} -> id
+    DataInst{} -> id
     _ -> impossible
 
 allVarsEqns :: HasCallStack => [Eqn] -> [Ident]
@@ -872,6 +902,7 @@ allVarsExpr' aexpr =
 allVarsListish :: Listish -> DList Ident
 allVarsListish (LList es) = composeMap allVarsExpr' es
 allVarsListish (LCompr e ss) = allVarsExpr' e . composeMap allVarsStmt ss
+allVarsListish (LParCompr e qss) = allVarsExpr' e . composeMap allVarsStmt (concat qss)
 allVarsListish (LFrom e) = allVarsExpr' e
 allVarsListish (LFromTo e1 e2) = allVarsExpr' e1 . allVarsExpr' e2
 allVarsListish (LFromThen e1 e2) = allVarsExpr' e1 . allVarsExpr' e2
@@ -984,6 +1015,19 @@ instance Pretty EDef where
     StandDeriving _s _narg ct -> text "deriving instance" <+> pPrint0 l ct
     DfltSign i t -> text "default" <+> pPrint0 l i <+> text "::" <+> pPrint0 l t
     SetTCState _ -> text "SetTCState ..."
+    TypeFam lhs mk inj meqns -> text "type family" <+> ppLHS l lhs
+      <+> maybe empty ((text "::" <+>) . pPrint0 l) mk
+      <+> ppInjFlags inj
+      <+> maybe empty (\ eqns -> text "where" $$ nest 2 (vcat (map (ppTypeEqn l) eqns))) meqns
+    TypeInst vks i ts t -> ppOptForall l vks <+> text "type instance"
+      <+> pPrint0 l (eApps (EVar i) ts) <+> text "=" <+> pPrint0 l t
+    DataFam lhs mk -> text "data family" <+> ppLHS l lhs
+      <+> maybe empty ((text "::" <+>) . pPrint0 l) mk
+    DataInst isNew vks i ts cs ds -> ppOptForall l vks
+      <+> text (if isNew then "newtype instance" else "data instance")
+      <+> pPrint0 l (eApps (EVar i) ts)
+      <+> (if null cs then empty else text "=" <+> hsep (punctuate (text " |") (map (ppConstr l) cs)))
+      <+> ppDerivings l ds
 
 ppDerivings :: PrettyLevel -> [Deriving] -> Doc
 ppDerivings l = sep . map (ppDeriving l)
@@ -1141,9 +1185,26 @@ ppForall :: PrettyLevel -> QForm -> [IdKind] -> Doc
 ppForall l q iks = text "forall" <+> hsep (map (ppIdKind l) iks) <+> text qs
   where qs = case q of QReqd -> "->"; _ -> "."
 
+-- Like ppForall, but prints nothing for an empty binder list.
+ppOptForall :: PrettyLevel -> [IdKind] -> Doc
+ppOptForall _ [] = empty
+ppOptForall l vks = ppForall l QExpl vks
+
+-- Injectivity flags are per-argument booleans; the result variable name is
+-- not retained, so dump them as flags rather than fake source syntax.
+ppInjFlags :: [Bool] -> Doc
+ppInjFlags [] = empty
+ppInjFlags inj = text "|" <+> text (show inj)
+
+ppTypeEqn :: PrettyLevel -> TypeEqn -> Doc
+ppTypeEqn l (TypeEqn vks pats rhs) = ppOptForall l vks
+  <+> hsep (map (pPrint0 l) pats) <+> text "=" <+> pPrint0 l rhs
+
 ppListish :: PrettyLevel -> Listish -> Doc
 ppListish l (LList es) = ppList (pPrint0 l) es
 ppListish l (LCompr e ss) = brackets $ pPrint0 l e <+> text "|" <+> ppCommaSep (map (pPrint0 l) ss)
+ppListish l (LParCompr e qss) = brackets $ pPrint0 l e <+> text "|"
+  <+> hsep (punctuate (text "|") (map (ppCommaSep . map (pPrint0 l)) qss))
 ppListish l (LFrom e1) = brackets $ pPrint0 l e1 <> text ".."
 ppListish l (LFromTo e1 e2) = brackets $ pPrint0 l e1 <> text ".." <> pPrint0 l e2
 ppListish l (LFromThen e1 e2) = brackets $ pPrint0 l e1 <> text "," <> pPrint0 l e2 <> text ".."
@@ -1310,7 +1371,7 @@ freeTyVars = foldr (go []) []
     go _bound (EQLit _ _ _) acc = acc
     go bound (EOper e ies) acc = go bound e (goList bound (map snd ies) acc)
     go bound (ESign e _) acc = go bound e acc
-    go bound (EListish (LList [e])) acc = go bound e acc
+    go bound (EListish (LList es)) acc = goList bound es acc
     go bound (ETuple es) acc = goList bound es acc
     go bound (EParen e) acc = go bound e acc
     go bound (EQVar e _) acc = go bound e acc

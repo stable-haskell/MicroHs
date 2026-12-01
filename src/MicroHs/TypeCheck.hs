@@ -1082,7 +1082,11 @@ tcDefs flags impt ds = do
 
   case impt of
     ImpNormal -> do
-      return dste'
+      -- Link-only plain-name aliases for .hs-boot record selectors.
+      -- These Fcns (no Signs, no valueTable entries) provide the plain
+      -- symbols a .hs-boot file may declare, without entering exports
+      -- or the value table (so unqualified imports never go ambiguous).
+      return (dste' ++ mkBootSelLinks dste')
     ImpBoot ->
       -- remove value definitions
       return $ filter bootExportable dste'
@@ -1096,20 +1100,23 @@ bootExportable _ = True
 
 -- A .hs-boot file may declare a record selector as a plain value
 -- signature (e.g. `fld :: T -> a`), whereas the real module defines it
--- under the HasField getter name (e.g. `get$.T.fld`). Emit a plain-name
--- alias for every unambiguous record selector, so modules compiled
--- against the .hs-boot file link against the real module.
--- Under DuplicateRecordFields several selectors can share one field name;
--- those get no alias (picking one silently would be unsound), and if a
--- .hs-boot file needs one of them the link fails loudly instead of
--- running the wrong selector. Only the "get$.<tycon>." prefix is split
--- off, so field names containing '.' (e.g. symbolic fields) survive.
-addBootSelAliases :: [EDef] -> [EDef]
-addBootSelAliases ds = ds ++ concatMap mkAlias (M.toList fldMap)
+-- under the HasField getter name (e.g. `get$.T.fld`). Provide a plain-name
+-- link-only alias for every unambiguous record selector, so modules
+-- compiled against the .hs-boot file link against the real module.
+-- The alias is a bare Fcn with no Sign and no valueTable entry, so it
+-- never enters exports or unqualified import resolution (upstream only
+-- uses `get$.T.fld`, keeping e.g. Data.Foldable's unqualified `getMax`
+-- unambiguous). Under DuplicateRecordFields several selectors can share
+-- one field name; those get no alias, and a .hs-boot file needing one
+-- fails loudly at link time instead of running the wrong selector.
+-- Only the "get$.<tycon>." prefix is split off, so field names
+-- containing '.' (e.g. symbolic fields) survive.
+mkBootSelLinks :: [EDef] -> [EDef]
+mkBootSelLinks ds = concatMap mkAlias (M.toList fldMap)
   where
-    fldMap :: M.Map [(Ident, EType)]
-    fldMap = M.fromListWith (++) [ (fld, [(sel, ty)]) | (sel, fld, ty) <- sels ]
-    sels = [ (sel, fld, ty) | Sign [sel] ty <- ds, Just fld <- [selField sel] ]
+    fldMap :: M.Map [Ident]
+    fldMap = M.fromListWith (++) [ (fld, [sel]) | (sel, fld) <- sels ]
+    sels = [ (sel, fld) | Sign [sel] _ <- ds, Just fld <- [selField sel] ]
     selField sel =
       case splitPrefix (getPrefix ++ ".") (unIdent sel) of
         Just rest ->
@@ -1119,8 +1126,8 @@ addBootSelAliases ds = ds ++ concatMap mkAlias (M.toList fldMap)
         Nothing -> Nothing
     splitPrefix pfx s | pfx `isPrefixOf` s = Just (drop (length pfx) s)
                       | otherwise          = Nothing
-    mkAlias (fld, [(sel, ty)])
-      | fld `notElem` defined = [Sign [fld] ty, Fcn fld (eEqns [] (EVar sel))]
+    mkAlias (fld, [sel])
+      | fld `notElem` defined = [Fcn fld (eEqns [] (EVar sel))]
     mkAlias _ = []
     defined = concatMap defName ds
     defName (Fcn i _) = [i]
@@ -1193,10 +1200,12 @@ tcExpandClassInst flags impt dst = do
   res <- concat <$> mapM expandInst dsd                        -- Expand all instance definitions
   dumpIf flags DexpandInst $
     tcTrace' $ "expanded:\n" ++ showEDefs res
-  -- Plain-name aliases for .hs-boot record selectors (ImpNormal only).
+  -- Plain-name .hs-boot selector aliases are added link-only in tcDefs
+  -- (mkBootSelLinks), so tcExpandClassInst returns the expanded defs
+  -- unchanged for both boot and normal imports.
   case impt of
     ImpBoot -> return res
-    ImpNormal -> return $ addBootSelAliases res
+    ImpNormal -> return res
 
 -- Check&rename the given kinds, also insert the type variables in the symbol table.
 withVks :: forall a . HasCallStack => [IdKind] -> ([IdKind] -> T a) -> T a
@@ -1296,6 +1305,12 @@ tcDefType def = do
 -- We cant't do this now, because the classTable has not been fully populated yet.
 -- Instead, we do it in the deriving stage.
 --    StandDeriving st _ ct  ->                                            tcStand st ct
+-- Type/data families parse (Commit 6) but are not elaborated yet;
+-- reject them with a clean error instead of silently dropping them.
+    TypeFam{}              -> tcError (getSLoc def) "type families are not supported yet"
+    TypeInst{}             -> tcError (getSLoc def) "type family instances are not supported yet"
+    DataFam{}              -> tcError (getSLoc def) "data families are not supported yet"
+    DataInst{}             -> tcError (getSLoc def) "data family instances are not supported yet"
     _                      -> return def
  where
    cm = flip (,)
@@ -2231,6 +2246,13 @@ tcExprR mt ae =
       unify loc tr (tApp (tList loc) ta)
       munify loc mt tr
       return (EListish (LCompr ea rss))
+    EListish (LParCompr eret qss) -> do
+      -- Desugar parallel list comprehensions here, after RecordWildCards
+      -- expansion (dsEFields): computing bound variables any earlier would
+      -- crash on '..' patterns and mis-handle non-linear matches.
+      qss' <- mapM (mapM dsEStmtFields) qss
+      e <- dsParCompr loc eret qss'
+      tcExpr mt e
     EListish (LFrom       e)        -> tcExpr mt (enumCall loc "From" [e])
     EListish (LFromTo     e1 e2)    -> tcExpr mt (enumCall loc "FromTo" [e1, e2])
     EListish (LFromThen   e1 e2)    -> tcExpr mt (enumCall loc "FromThen" [e1,e2])
@@ -2623,6 +2645,57 @@ getAts p = ([], p)
 dsEFieldsBind :: EBind -> T EBind
 dsEFieldsBind (PatBind p e) = PatBind <$> dsEFields p <*> return e
 dsEFieldsBind b = return b
+
+-- Expand RecordWildCards in comprehension statements before computing
+-- the variables a parallel branch binds.
+dsEStmtFields :: EStmt -> T EStmt
+dsEStmtFields (SBind p e) = SBind <$> dsEFields p <*> pure e
+dsEStmtFields (SLet bs) = SLet <$> mapM dsEFieldsBind bs
+dsEStmtFields (SRec ss) = SRec <$> mapM dsEStmtFields ss
+dsEStmtFields s@(SThen _) = pure s
+
+-- Build a (possibly parallel) list comprehension.
+-- A single branch '[e | qs]' is the ordinary comprehension.
+-- Multiple branches '[e | qsA | qsB | ...]' zip the branch lists together.
+-- Only variables used in the body are tupled (staying clear of the tuple
+-- size limit); a variable bound in two branches is rejected with a clean
+-- error instead of an illegal non-linear pattern.
+-- The desugaring only uses core syntax (ELet, EVar, ETuple, EListish) plus
+-- the always-available list constructors ':' and '[]', so it also works
+-- when the Prelude is not imported.
+dsParCompr :: SLoc -> Expr -> [[EStmt]] -> T Expr
+dsParCompr _ eret [qs] = pure (EListish (LCompr eret qs))
+dsParCompr loc eret qss = do
+  let used = allVarsExpr eret
+      vss = map (nub . filter (`elem` used) . concatMap getStmtBound) qss
+  case concat vss \\ nub (concat vss) of
+    d : _ -> tcError loc $ "variable bound in more than one parallel branch: " ++ unIdent d
+    _ -> pure ()
+  let lists = zipWith mkList vss qss
+      mkList vs qs = EListish (LCompr (tupOf vs) qs)
+      zipped = foldl1 (\ a b -> eApp2 (EVar zipId) a b) lists
+      pat = foldr1 (\ a b -> ETuple [a, b]) (map tupOf vss)
+      -- A branch's used variables as one tuple pattern/expression:
+      -- no variables becomes (), one variable stays bare, the rest nest
+      -- in pairs (never hitting the tuple size limit).
+      tupOf []  = ETuple []
+      tupOf [v] = EVar v
+      tupOf vs  = foldr1 (\ a b -> ETuple [a, b]) (map EVar vs)
+      -- A tiny local zip; '$' cannot appear in user code, so no clashes.
+      zipId = mkIdentSLoc loc "$parZip"
+      x  = mkIdentSLoc loc "$px";  xs = mkIdentSLoc loc "$pxs"
+      y  = mkIdentSLoc loc "$py";  ys = mkIdentSLoc loc "$pys"
+      cons = mkIdent ":"
+      pCons a as = EApp (EApp (EVar cons) (EVar a)) (EVar as)
+      zipEqns =
+        [ Eqn [pCons x xs, pCons y ys]
+              (oneAlt (EApp (EApp (EVar cons)
+                                   (ETuple [EVar x, EVar y]))
+                            (eApp2 (EVar zipId) (EVar xs) (EVar ys))))
+        , Eqn [EVar dummyIdent, EVar dummyIdent]
+              (oneAlt (EListish (LList [])))
+        ]
+  pure (EListish (LCompr eret [SBind pat (ELet [Fcn zipId zipEqns] zipped)]))
 
 dsEField :: [EField] -> Expr -> EField -> T [EField]
 dsEField _ _ e@(EField _ _) = return [e]

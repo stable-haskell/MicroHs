@@ -164,9 +164,12 @@ headIdent :: Ident -> Char
 headIdent (Ident _ i) = head i
 
 isConIdent :: Ident -> Bool
-isConIdent i@(Ident _ t) =
-  let c = headIdent i
-  in  isUpperX c || c == ':' || c == ',' || t == pack "[]"  || t == pack "()" || t == pack "->" || t == pack "\x2192"
+isConIdent (Ident _ t) =
+  -- NOTE: a leading '\'' marks a DataKinds promotion tick ('Con, ':, ...),
+  -- which only the type-level parsers produce; testing the head Char avoids
+  -- the unQualIdent allocation on the hot path.
+  let c = head t
+  in  isUpperX c || c == ':' || c == ',' || c == '\'' || t == pack "[]"  || t == pack "()" || t == pack "->" || t == pack "\x2192"
 
 isOperChar :: Char -> Bool
 isOperChar '@' = True
