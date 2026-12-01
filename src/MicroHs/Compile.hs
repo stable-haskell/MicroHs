@@ -221,7 +221,8 @@ compileModule flags impt mn pathfn file = do
     liftIO $ putStrLn $ "parsed:\n" ++ prettyShow pmdl
   when (isNothing (getFileName mn) && mn /= mnn) $
     mhsErrorLoc (getSLoc mnn) $ "module name does not agree with file name: " ++ showIdent mn ++ " " ++ showIdent mnn
-  ((dmdl, syms, imported, tTCDesug, tImp), _) <- compileModuleP flags impt (addPreludeImport pmdl)
+  let noImpPrel = fromMaybe (noImplicitPrelude flags) (headerPreludeSetting file)
+  ((dmdl, syms, imported, tTCDesug, tImp), _) <- compileModuleP flags impt (addPreludeImport noImpPrel pmdl)
 
   t4 <- liftIO getTimeMilli
   cmdl <- liftIO $ evaluate $ compileToCombinators dmdl
@@ -285,8 +286,8 @@ compileToCombinators dmdl =
 -- No implicitr imports are added when
 --   import qualified Prelude()
 -- is present.
-addPreludeImport :: EModule -> EModule
-addPreludeImport (EModule mn es ds) =
+addPreludeImport :: Bool -> EModule -> EModule
+addPreludeImport noImpPrel (EModule mn es ds) =
   EModule mn es ds'
   where ds' = ps' ++ nps
         (ps, nps) = partition isImportPrelude ds
@@ -296,10 +297,83 @@ addPreludeImport (EModule mn es ds) =
         iblt = Import $ ImportSpec ImpNormal True builtinMdlQ (Just builtinMdl) Nothing
         ps' =
           case ps of
-            [] -> [Import $ ImportSpec ImpNormal False idPrelude Nothing Nothing,      -- no Prelude imports, so add 'import Prelude'
-                   iblt]                                                               -- and 'import Mhs.Builtin as B@'
+            [] | noImpPrel -> [iblt]                                                     -- NoImplicitPrelude: only 'import Mhs.Builtin as B@'
+               | otherwise -> [Import $ ImportSpec ImpNormal False idPrelude Nothing Nothing,  -- no Prelude imports, so add 'import Prelude'
+                               iblt]                                                     -- and 'import Mhs.Builtin as B@'
             [Import (ImportSpec ImpNormal True _ Nothing (Just (False, [])))] -> []    -- exactly 'import qualified Prelude()', so import nothing
             _ -> iblt : ps                                                             -- keep the given Prelude imports, add Builtin
+
+-- Scan the file header for {-# LANGUAGE ... #-} and {-# OPTIONS_GHC ... #-}
+-- pragmas appearing before the 'module' keyword (or the first top-level
+-- declaration). Skips '--' line comments and nested '{- ... -}' comments
+-- (as well as '#...'-style CPP output lines like '#line ...').
+-- Returns Just True if the last NoImplicitPrelude mention disables the
+-- implicit Prelude import, Just False if ImplicitPrelude re-enables it,
+-- and Nothing if neither appears.
+headerPreludeSetting :: String -> Maybe Bool
+headerPreludeSetting file = scanHeader Nothing (dropBom (dropShebang file))
+  where
+    dropShebang ('#':'!':cs) = dropWhile (/= '\n') cs
+    dropShebang cs = cs
+    dropBom ('\xFEFF':cs) = cs
+    dropBom cs = cs
+
+    scanHeader :: Maybe Bool -> String -> Maybe Bool
+    scanHeader cur [] = cur
+    scanHeader cur s@(c:_)
+      | isSpace c = scanHeader cur (tail s)
+      | "--" `isPrefixOf` s = scanHeader cur (dropLine s)
+      | "{-#" `isPrefixOf` s =
+          case readPragma (drop 3 s) of
+            Nothing -> cur                      -- unterminated pragma, give up
+            Just (content, rest) -> scanHeader (applyLang content cur) rest
+      | "{-" `isPrefixOf` s = scanHeader cur (dropNested 1 (drop 2 s))
+      | "#" `isPrefixOf` s = scanHeader cur (dropLine s)   -- e.g. '#line 1 "file.hs"'
+      | otherwise = cur                         -- 'module' or first declaration
+
+    dropLine s = case dropWhile (/= '\n') s of [] -> []; (_:cs) -> cs
+
+    dropNested :: Int -> String -> String
+    dropNested 0 rest = rest
+    dropNested _ [] = []
+    dropNested n ('{':'-':cs) = dropNested (n+1) cs
+    dropNested n ('-':'}':cs) = dropNested (n-1) cs
+    dropNested n (_:cs) = dropNested n cs
+
+    -- Split off the contents of a '{-# ... #-}' pragma (after the '{-#').
+    readPragma :: String -> Maybe (String, String)
+    readPragma = loop (0 :: Int) []
+      where
+        loop _ _ [] = Nothing
+        loop 0 acc ('#':'-':'}':cs) = Just (reverse acc, cs)
+        loop n acc ('{':'-':cs)     = loop (n+1) acc cs
+        loop n acc ('-':'}':cs)
+          | n > 0                   = loop (n-1) acc cs
+          | otherwise               = Nothing   -- closed with '-}' instead of '#-}'
+        loop 0 acc (c:cs)           = loop 0 (c:acc) cs
+        loop n acc (_:cs)           = loop n acc cs   -- skip nested comment text
+
+    -- Update the setting from a LANGUAGE or OPTIONS_GHC pragma.
+    applyLang :: String -> Maybe Bool -> Maybe Bool
+    applyLang content cur =
+      case words content of
+        (kw:rest) | map toLower kw == "language" -> foldl applyExt cur (splitComma (unwords rest))
+        (kw:rest) | map toLower kw == "options_ghc" -> foldl applyOpt cur (words (unwords rest))
+        _ -> cur
+      where
+        applyExt _ e | e == "NoImplicitPrelude" = Just True
+        applyExt c e | e == "ImplicitPrelude"   = Just False
+                     | otherwise                = c
+        applyOpt _ e | e == "-XNoImplicitPrelude" = Just True
+        applyOpt c e | e == "-XImplicitPrelude"   = Just False
+                     | otherwise                  = c
+
+    splitComma :: String -> [String]
+    splitComma s =
+      case break (== ',') s of
+        (a, ',':b) -> trim a : splitComma b
+        (a, _)     -> [trim a]
+    trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
 
 -------------------------------------------
 
