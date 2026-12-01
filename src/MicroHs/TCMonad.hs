@@ -138,6 +138,10 @@ instance Show InstDict where
 
 -- All known type equalities, normalized into a substitution.
 type TypeEqTable = [(Ident, EType)]
+-- Given equalities whose sides have a stuck type family application head.
+-- Kept inside ctxTables so withDict/withDicts scope them like all other
+-- local constraint evidence.
+type FamEqTable = [(EType, EType)]
 
 data ClassInfo = ClassInfo
   [IdKind]         -- class tyvars
@@ -150,6 +154,46 @@ type IFunDep = ([Bool], [Bool])           -- invariant: the length of the lists 
 
 instance NFData ClassInfo where
   rnf (ClassInfo a b c d e) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d `seq` rnf e
+
+-----------------------------------------------
+-- Type and data families.
+-- Stored in a dedicated table with a proper algebraic data type,
+-- never string-encoded inside SynTable.
+data FamFlavor
+  = OpenTypeFam    -- open type family; instances may be added by any module
+  | ClosedTypeFam  -- closed type family; fixed ordered equation list
+  | DataFamily     -- data family; injective in all parameters
+  deriving (Eq, Show)
+
+instance NFData FamFlavor where
+  rnf OpenTypeFam = ()
+  rnf ClosedTypeFam = ()
+  rnf DataFamily = ()
+
+-- One family equation: forall famEqnVars. famEqnPats ~ famEqnRhs.
+-- For open families each instance is one equation; for closed families
+-- the list order is significant (first match wins).
+data FamEqn = FamEqn
+  { famEqnVars :: [IdKind]      -- quantified variables, in canonical order
+  , famEqnPats :: [EType]       -- LHS patterns, length = family arity
+  , famEqnRhs  :: EType         -- RHS
+  , famEqnDefModule :: IdentModule  -- module defining this equation
+  } deriving (Show)
+
+instance NFData FamEqn where
+  rnf (FamEqn a b c d) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d
+
+data FamInfo = FamInfo
+  { famFlavor :: FamFlavor
+  , famArity  :: Int
+  , famInj    :: [Bool]      -- per-argument injectivity (type families only)
+  , famParamKs :: [EKind]    -- parameter kinds (zonked at end of tcDefsType)
+  , famResK :: EKind         -- result kind (zonked at end of tcDefsType)
+  , famEqns   :: [FamEqn]
+  } deriving (Show)
+
+instance NFData FamInfo where
+  rnf (FamInfo a b c d e f) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d `seq` rnf e `seq` rnf f
 
 -----------------------------------------------
 -- TCState
@@ -171,9 +215,11 @@ data TCState = TC {
   uvarSubst   :: IM.IntMap EType,       -- mapping from unique id to type
   tcMode      :: TCMode,                -- pattern, value, or type
   classTable  :: ClassTable,            -- class info, indexed by QIdent
+  famTable    :: M.Map FamInfo,          -- type/data families, indexed by QIdent
   ctxTables   :: (InstTable,            -- instances
                   MetaTable,            -- instances with unification variables
                   TypeEqTable,          -- type equalities
+                  FamEqTable,           -- stuck family given equalities
                   ArgDicts              -- dictionary arguments
                  ),
   constraints :: Constraints,           -- constraints that have to be solved
@@ -190,16 +236,19 @@ xTCStateToTCState :: XTCState -> TCState
 xTCStateToTCState = unsafeCoerce
 
 instTable :: TCState -> InstTable
-instTable tc = case ctxTables tc of (x,_,_,_) -> x
+instTable tc = case ctxTables tc of (x,_,_,_,_) -> x
 
 metaTable :: TCState -> MetaTable
-metaTable tc = case ctxTables tc of (_,x,_,_) -> x
+metaTable tc = case ctxTables tc of (_,x,_,_,_) -> x
 
 typeEqTable :: TCState -> TypeEqTable
-typeEqTable tc = case ctxTables tc of (_,_,x,_) -> x
+typeEqTable tc = case ctxTables tc of (_,_,x,_,_) -> x
+
+famEqTable :: TCState -> FamEqTable
+famEqTable tc = case ctxTables tc of (_,_,_,x,_) -> x
 
 argDicts :: TCState -> ArgDicts
-argDicts tc = case ctxTables tc of (_,_,_,x) -> x
+argDicts tc = case ctxTables tc of (_,_,_,_,x) -> x
 
 
 putValueTable :: ValueTable -> T ()
@@ -222,26 +271,39 @@ putTCMode m = modify $ \ ts -> ts{ tcMode = m }
 
 putInstTable :: InstTable -> T ()
 putInstTable is = do
-  (_,ms,eqs,ads) <- gets ctxTables
-  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,ads) }
+  (_,ms,eqs,fes,ads) <- gets ctxTables
+  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,fes,ads) }
 
 putMetaTable :: MetaTable -> T ()
 putMetaTable ms = do
-  (is,_,eqs,ads) <- gets ctxTables
-  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,ads) }
+  (is,_,eqs,fes,ads) <- gets ctxTables
+  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,fes,ads) }
 
 putTypeEqTable :: TypeEqTable -> T ()
 putTypeEqTable eqs = do
-  (is,ms,_,ads) <- gets ctxTables
-  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,ads) }
+  (is,ms,_,fes,ads) <- gets ctxTables
+  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,fes,ads) }
+
+putFamEqTable :: FamEqTable -> T ()
+putFamEqTable fes = do
+  (is,ms,eqs,_,ads) <- gets ctxTables
+  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,fes,ads) }
+
+addFamEq :: (EType, EType) -> T ()
+addFamEq e = do
+  fes <- gets famEqTable
+  putFamEqTable (e : fes)
 
 putArgDicts :: ArgDicts -> T ()
 putArgDicts ads = do
-  (is,ms,eqs,_) <- gets ctxTables
-  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,ads) }
+  (is,ms,eqs,fes,_) <- gets ctxTables
+  modify $ \ ts -> ts{ ctxTables = (is,ms,eqs,fes,ads) }
 
-putCtxTables :: (InstTable, MetaTable, TypeEqTable, ArgDicts) -> T ()
+putCtxTables :: (InstTable, MetaTable, TypeEqTable, FamEqTable, ArgDicts) -> T ()
 putCtxTables ct = modify $ \ ts -> ts{ ctxTables = ct }
+
+putFamTable :: M.Map FamInfo -> T ()
+putFamTable fenv = modify $ \ ts -> ts{ famTable = fenv }
 
 putConstraints :: Constraints -> T ()
 putConstraints es = modify $ \ ts -> ts{ constraints = es }
