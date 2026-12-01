@@ -231,6 +231,7 @@ library base
         Data.ByteString.Lazy.Internal
         MiniPrelude
         System.IO.Base
+        System.IO.Internal
         -- temporarily
         Primitives
 
@@ -275,7 +276,7 @@ library base
         Numeric.Show
 --        Primitives
 --        System.IO.Base
-        System.IO.Internal
+--        System.IO.Internal
         System.IO.Open
         System.IO_Handle
         Text.Read.Internal
