@@ -223,7 +223,11 @@ compileModule flags impt mn pathfn file = do
     liftIO $ putStrLn $ "parsed:\n" ++ prettyShow pmdl
   when (isNothing (getFileName mn) && mn /= mnn) $
     mhsErrorLoc (getSLoc mnn) $ "module name does not agree with file name: " ++ showIdent mn ++ " " ++ showIdent mnn
-  let noImpPrel = fromMaybe (noImplicitPrelude flags) (headerPreludeSetting file)
+  -- Only honor CLI -XNoImplicitPrelude / -XImplicitPrelude here; do not
+  -- enable NoImplicitPrelude from in-file LANGUAGE pragmas because Hackage
+  -- ghc-compat (GHC.IO.Buffer) carries {-# LANGUAGE CPP, NoImplicitPrelude #-}
+  -- without importing Prelude.
+  let noImpPrel = noImplicitPrelude flags
   ((dmdl, syms, imported, tTCDesug, tImp), _) <- compileModuleP flags impt (addPreludeImport noImpPrel pmdl)
 
   t4 <- liftIO getTimeMilli

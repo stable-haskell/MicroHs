@@ -740,8 +740,17 @@ rewriteGivens t = do
   else do
     eqs <- gets typeEqTable
     let norm = normTypeEq eqs
-        rules = nubBy (\ (a, b) (c, d) -> eqEType a c && eqEType b d)
-                      [ (norm l, norm r) | (l, r) <- fes ]
+        orient (l, r) = do
+          let l' = norm l
+              r' = norm r
+          fl <- famHeadedT l'
+          if fl then return [(l', r')]
+          else do
+            fr <- famHeadedT r'
+            if fr then return [(r', l')]
+            else return []
+    rawRules <- concat <$> mapM orient fes
+    let rules = nubBy (\ (a, b) (c, d) -> eqEType a c && eqEType b d) rawRules
         loop 0 ty = return ty
         loop n ty =
           let ty' = rw ty
@@ -3700,7 +3709,7 @@ tcExprR mt ae =
             -- traceM ("useCase " ++ show (ae, useCase))
             case useCase of
               Nothing -> tcExpr mt $ foldr eSetFields e ises
-              Just qd -> tcExpr mt $ dsUpdateCase qd e ies
+              Just qd -> tcExpr mt =<< dsUpdateCase qd e ies
            else
             tcExpr mt $ foldr eSetFields e ises
         Just c  -> tcExpr mt =<< dsRecCon unsetField c e ises
@@ -3765,8 +3774,8 @@ needDsCase ex lbls ae =
 -- The constructors are emitted fully qualified, together with their
 -- types, so updates typecheck even when the constructor itself is not
 -- in scope (e.g. the type was imported without its constructors).
-dsUpdateCase :: (Ident, EDef) -> Expr -> [(Ident, Expr)] -> Expr
-dsUpdateCase (qi, ddef) e ies = chkUsed $ ECase e $ map mkArm cs
+dsUpdateCase :: (Ident, EDef) -> Expr -> [(Ident, Expr)] -> T Expr
+dsUpdateCase (qi, ddef) e ies = chkUsed . ECase e <$> mapM mkArm cs
   where
     loc = getSLoc e
     defMn = qualOf qi
@@ -3777,20 +3786,22 @@ dsUpdateCase (qi, ddef) e ies = chkUsed $ ECase e $ map mkArm cs
         _                      -> impossiblePP ddef
     tret = tApps qi (map tVarK vks)
     cti = [ (qualIdent defMn c, either length length ets + if null ctx then 0 else 1) | Constr _ ctx c _ ets <- cs ]
-    mkArm (Constr _ _ _ _ (Left _)) = (x, oneAlt x) where x = EVar $ mkIdentSLoc loc "x"
-    mkArm (Constr evks ectx c _ ets) =
+    mkArm (Constr _ _ _ _ (Left _)) = return (x, oneAlt x) where x = EVar $ mkIdentSLoc loc "x"
+    mkArm (Constr evks ectx c _ ets) = do
       let qc = qualIdent defMn c
           fs = either (const []) (map fst) ets
           ts = either id (map snd) ets
           con | isNew     = ECon $ ConNew qc fs
               | otherwise = ECon $ ConData cti qc fs
-          -- The constructor's polymorphic type, as in addValueType,
-          -- so pattern checking needs no valueTable entry for it.
+          -- The constructor's polymorphic type, expanded as in extValETop,
+          -- so pattern checking needs no valueTable entry for it and any
+          -- type synonyms (e.g. String = [Char]) are already expanded.
           cty = EForall QExpl vks $ EForall QExpl evks $ addConstraints ectx $ foldr (tArrow . snd) tret ts
-          qcon = EQVar con cty
+      cty' <- expandSyn cty
+      let qcon = EQVar con cty'
           xs = [ EVar $ mkIdentSLoc loc $ "x$" ++ show i | i <- [1..length fs] ]
           fld x i = fromMaybe x $ lookup i ies
-      in  (eApps qcon xs, oneAlt $ eApps qcon (zipWith fld xs fs))
+      return (eApps qcon xs, oneAlt $ eApps qcon (zipWith fld xs fs))
     chkUsed a = case map fst ies \\ [ f | Constr _ _ _ _ (Right fs) <- cs, (f, _) <- fs ] of
                   [] -> a
                   f:_ -> errorMessage loc $ "Unknown field " ++ show f

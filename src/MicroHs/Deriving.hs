@@ -241,7 +241,7 @@ conFieldTys (Constr evs ctx _ _ as) = map (subst gadtSub) (getFieldTys as)
     (classes, prefs) = foldl step ([], []) rawEqs
     step (cls, prs) (t1, t2) =
       case (t1, t2) of
-        (EVar v1, EVar v2) -> (mergeClass v1 v2 cls, prs)
+        (EVar v1, EVar v2) | not (isConIdent v1) && not (isConIdent v2) -> (mergeClass v1 v2 cls, prs)
         (EVar v, t) | v `elem` evNames -> (cls, prs ++ [(v, t)])
         (t, EVar v) | v `elem` evNames -> (cls, prs ++ [(v, t)])
         _ -> (cls, prs)

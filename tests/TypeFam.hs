@@ -26,6 +26,15 @@ k :: G Bool -> Int
 k [] = 0
 k (_ : _) = 1
 
+-- GADT deriving with concrete index refinement (regression for conFieldTys).
+data GadtT a where
+  GadtInt :: Int -> GadtT Int
+  deriving (Eq, Show)
+
+-- Reversed family given orientation must not rewrite concrete Int to F a.
+useRev :: (Int ~ F a) => a -> F a -> Int
+useRev _ x = x + (3 + 4)
+
 main :: IO ()
 main = do
   print (f True)
@@ -33,3 +42,6 @@ main = do
   print (g 5)
   print (h "hi")
   print (k [1, 2])
+  print (GadtInt 42 == GadtInt 42)
+  print (GadtInt 42)
+  print (useRev True (10 :: F Bool))
