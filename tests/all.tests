@@ -136,3 +136,7 @@ IOEFileName
 RnfNoErr
 DerivingBuiltin  - - -
 -                itest.ref   -   itest.in   --stdin -q
+NoImpPrelude
+DataKinds
+PolyFFI
+TypeFam
