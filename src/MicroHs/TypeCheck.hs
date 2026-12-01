@@ -3565,6 +3565,7 @@ tcExprR mt ae =
           munify loc mt ttup
           return (ETuple ees)
     EParen e -> tcExpr mt e
+    EDo Nothing ass | Just appDo <- dsApplicativeDo loc ass -> tcExpr mt appDo
     EDo mmn ass -> do
       case ass of
         [] -> impossible
@@ -3810,6 +3811,35 @@ dsSRec :: Maybe Ident -> Ident -> Ident -> [EStmt] -> EStmt
 dsSRec mmn imfix iret ss =
   let vs = eTuple $ map EVar $ concatMap getStmtBound ss
   in  SBind vs $ eAppI imfix $ eLam [ELazy True vs] $ EDo mmn (ss ++ [SThen $ eAppI iret vs])
+
+-- Desugar an ApplicativeDo-compatible 'do' block (ending in @pure body@ where
+-- none of the '<-'-bound variables appear in the statement actions or let-bindings)
+-- into @let ... in fmap (\x1 ... xn -> body) e1 <*> ... <*> en@.
+dsApplicativeDo :: SLoc -> [EStmt] -> Maybe Expr
+dsApplicativeDo loc ass
+  | length ass >= 2
+  , SThen lastExpr <- last ass
+  , Just body <- unPure lastExpr
+  , Just steps <- mapM toStep (init ass)
+  , let lets = [ bs | Left bs <- steps ]
+        binds = [ xe | Right xe <- steps ]
+        boundVars = [ x | (x, _) <- binds, not (isDummyIdent x) ]
+        rhsVars = concatMap (allVarsExpr . snd) binds ++ concatMap (concatMap allVarsBind) lets
+  , ((_, e1) : rest) <- binds
+  , all (`notElem` rhsVars) boundVars =
+      let lam = eLam [ EVar x | (x, _) <- binds ] body
+          app0 = EApp (EApp (EVar (mkBuiltin loc "fmap")) lam) e1
+          appAll = foldl (\acc (_, ei) -> EApp (EApp (EVar (mkBuiltin loc "<*>")) acc) ei) app0 rest
+      in Just (foldr ELet appAll lets)
+  | otherwise = Nothing
+  where
+    unPure (EApp (EVar p) b) | unIdent (unQualIdent p) == "pure" = Just b
+    unPure (EOper (EVar p) [(op, b)]) | unIdent (unQualIdent p) == "pure", unIdent (unQualIdent op) == "$" = Just b
+    unPure _ = Nothing
+    toStep (SBind (EVar x) e) | not (isConIdent x) = Just (Right (x, e))
+    toStep (SThen e) = Just (Right (dummyIdent, e))
+    toStep (SLet bs) = Just (Left bs)
+    toStep _ = Nothing
 
 -- XXX Maybe allow singleton tuples
 eTuple :: [Expr] -> Expr
