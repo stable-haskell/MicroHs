@@ -164,11 +164,10 @@ cacheHeader version = BS.pack $ "MicroHs cache, compiler " ++ version ++ ", form
 -- leave a truncated cache behind.
 saveCache :: String -> FilePath -> Cache -> IO ()
 saveCache version fn cash = do
-  bs <- writeSerializedCompressedBS (forceCache cash)
   let tmp = fn ++ ".tmp"
   h <- openBinaryFile tmp WriteMode
   BS.hPut h (cacheHeader version)
-  BS.hPut h bs
+  hSerialize h (forceCache cash)
   hClose h
   renameFile tmp fn
 
