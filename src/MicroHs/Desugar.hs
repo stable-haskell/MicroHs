@@ -50,9 +50,7 @@ dsDef flags mn ffiNo adef =
     Fcn f eqns -> [(f, wrapTick (useTicks flags) f $ dsEqns (getSLoc f) eqns)]
     ForImp cc _ ie i at ->
       -- An explicit forall (as GHC allows) does not change the C type.
-      let dropForalls (EForall _ _ ty) = dropForalls ty
-          dropForalls ty = ty
-          t = dropForalls at
+      let t = dropForall at
       in  [(i, ccall t $ Lit $ mkForImp mn ffiNo cc ie i t)]
     -- Foreign exports don't fit very well into the desugared syntax.
     -- We represent

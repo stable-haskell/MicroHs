@@ -27,7 +27,7 @@ makeFFI _ forExps exclude dss =
       jsincs   = if any isJS ffiImports then ["emscripten.h"] else []
         where isJS (ImpJS _, _, _, _) = True
               isJS _ = False
-      mkSig (_, i, CType t, js) = let (as, ior) = getArrows t in mkExportSig js i as ior ++ ";"
+      mkSig (_, i, CType t, js) = let (as, ior) = getArrows (dropForall t) in mkExportSig js i as ior ++ ";"
       header = unlines
         ["#include <stdint.h>",
          "#if defined(__cplusplus)",
@@ -77,7 +77,7 @@ mkExport (i, _, _, _) = "  { \"" ++ unIdent i ++ "\", 0 },"
 
 mkExportWrapper :: Int -> (Ident, Ident, CType, IsJavascript) -> String
 mkExportWrapper no (_, n, CType t, js) = unlines $
-  let (as, ior) = getArrows t
+  let (as, ior) = getArrows (dropForall t)
       r = checkIO ior
       outT = expTypeName js r
       arg k a = "  mhs_from_" ++ expTypeHsName js a ++ "(ffe_alloc(), 0, _x" ++ show k ++ "); ffe_apply();"
@@ -117,9 +117,10 @@ mkMhsFun fn body = "from_t mhs_" ++ fn ++ "(int s) { " ++ body ++ "; }"
 
 checkIO :: EType -> EType
 checkIO iot =
-  case dropApp identIO iot of
-    Nothing -> iot -- errorMessage (getSLoc iot) $ "foreign return type must be IO: " ++ showEType iot
+  case dropApp identIO iot' of
+    Nothing -> iot' -- errorMessage (getSLoc iot) $ "foreign return type must be IO: " ++ showEType iot
     Just t  -> t
+  where iot' = dropForall iot
 
 dropApp :: Ident -> EType -> Maybe EType
 dropApp i (EApp (EVar i') t) | i == i' = Just t
@@ -151,7 +152,7 @@ mkHdr (ImpStatic _ IPtr fn, f, iot, _) =
       body = "return " ++ mkRet r 0 (s ++ "&" ++ fn)
   in  mkMhsFun ("addr_" ++ f) body
 mkHdr (ImpStatic _ IFunc fn, f, t, _) =
-  let (as, ior) = getArrows t
+  let (as, ior) = getArrows (dropForall t)
       r = checkIO ior
       len = length as
       call = fn ++ "(" ++ intercalate ", " (zipWith mkArg as [0..]) ++ ")"
@@ -162,7 +163,7 @@ mkHdr (ImpStatic _ IFunc fn, f, t, _) =
           "return " ++ mkRet r len call
   in  mkMhsFun f fcall
 mkHdr (ImpStatic _ IValue val, f, t, _) =
-  let (as, ior) = getArrows t
+  let (as, ior) = getArrows (dropForall t)
       r = checkIO ior
       len = length as
       call = expandArgs t len (\ i -> mkArg (as !! i) i) val
@@ -173,7 +174,7 @@ mkHdr (ImpStatic _ IValue val, f, t, _) =
           "return " ++ mkRet r len call
   in  mkMhsFun f fcall
 mkHdr (ImpJS s, f, ty, _) =
-  let (as, ior) = getArrows ty
+  let (as, ior) = getArrows (dropForall ty)
       rt = checkIO ior
       jsr = jsTypeNameR rt
       n = length as
@@ -244,7 +245,7 @@ cCallTypeName (EVar i) | Just (c, _) <- lookup (unIdent i) cNewtypes = c
 cCallTypeName t = cTypeName t
 
 arity :: EType -> Int
-arity = length . fst . getArrows
+arity = length . fst . getArrows . dropForall
 
 -- Use to construct 'foreign import/export ccall' wrapper.
 cTypeHsName :: HasCallStack => EType -> String
