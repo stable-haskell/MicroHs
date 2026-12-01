@@ -33,7 +33,7 @@ module MicroHs.Expr(
   LHS,
   Constr(..), ConstrField, SType,
   ConTyInfo,
-  Con(..), conIdent, conArity, conFields,
+  Con(..), conIdent, conArity, conFields, FieldName,
   tupleConstr, getTupleConstr, getExprTuple,
   mkTupleSel,
   eAppI, eApp2, eAppI2, eApp3, eAppI3, eApps,
@@ -314,13 +314,13 @@ type FieldName = Ident
 data Con
   = ConData ConTyInfo Ident [FieldName]
   | ConNew Ident [FieldName]
-  | ConSyn Ident Int (Expr, EType)
+  | ConSyn Ident Int [FieldName] (Expr, EType)
   deriving(Show)
 
 instance NFData Con where
   rnf (ConData a b c) = rnf a `seq` rnf b `seq` rnf c
   rnf (ConNew a b) = rnf a `seq` rnf b
-  rnf (ConSyn a b c) = rnf a `seq` rnf b `seq` rnf c
+  rnf (ConSyn a b c d) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d
 
 data Listish
   = LList [Expr]
@@ -345,24 +345,23 @@ conIdent :: HasCallStack =>
             Con -> Ident
 conIdent (ConData _ i _) = i
 conIdent (ConNew i _) = i
-conIdent (ConSyn i _ _) = i
+conIdent (ConSyn i _ _ _) = i
 
 conArity :: Con -> Int
 conArity (ConData cs i _) = fromMaybe (error "conArity") $ lookup i cs
 conArity (ConNew _ _) = 1
-conArity (ConSyn _ n _) = n
+conArity (ConSyn _ n _ _) = n
 
 conFields :: Con -> [FieldName]
 conFields (ConData _ _ fs) = fs
 conFields (ConNew _ fs) = fs
--- Record pattern synonyms stash their field names in the matcher's tuple.
-conFields (ConSyn _ _ (ETuple (_ : es), _)) = [ f | EVar f <- es ]
-conFields ConSyn{} = []
+-- Record pattern synonyms carry their field names directly.
+conFields (ConSyn _ _ fs _) = fs
 
 instance Eq Con where
   (==) (ConData _ i _)   (ConData _ j _)   = i == j
   (==) (ConNew    i _)   (ConNew    j _)   = i == j
-  (==) (ConSyn    i _ _) (ConSyn    j _ _) = i == j
+  (==) (ConSyn    i _ _ _) (ConSyn    j _ _ _) = i == j
   (==) _                 _                 = False
 
 data Lit
@@ -538,6 +537,7 @@ patVars :: HasCallStack => EPat -> [Ident]
 patVars apat =
   case apat of
     EVar i -> add i []
+    EQVar e _ -> patVars e
     EApp p1 p2 -> patVars p1 ++ patVars p2
     EOper p1 ips -> patVars p1 ++ concatMap (\ (i, p2) -> i `add` patVars p2) ips
     ELit _ _ -> []
@@ -722,7 +722,7 @@ instance HasLoc IdKind where
 instance HasLoc Con where
   getSLoc (ConData _ i _) = getSLoc i
   getSLoc (ConNew i _) = getSLoc i
-  getSLoc (ConSyn i _ _) = getSLoc i
+  getSLoc (ConSyn i _ _ _) = getSLoc i
 
 instance HasLoc Listish where
   getSLoc (LList es) = getSLoc es
@@ -934,7 +934,7 @@ setSLocExpr _ e = error $ "setSLocExpr: unimpl " ++ show e  -- what other cases 
 setSLocCon :: SLoc -> Con -> Con
 setSLocCon l (ConData ti i fs) = ConData ti (setSLocIdent l i) fs
 setSLocCon l (ConNew i fs) = ConNew (setSLocIdent l i) fs
-setSLocCon l (ConSyn i n m) = ConSyn (setSLocIdent l i) n m
+setSLocCon l (ConSyn i n fs m) = ConSyn (setSLocIdent l i) n fs m
 
 errorMessage :: forall a .
                 HasCallStack =>
@@ -1213,7 +1213,7 @@ ppListish l (LFromThenTo e1 e2 e3) = brackets $ pPrint0 l e1 <> text "," <> pPri
 ppCon :: PrettyLevel -> Con -> Doc
 ppCon l (ConData _ s _) = pPrint0 l s
 ppCon l (ConNew s _) = pPrint0 l s
-ppCon l (ConSyn s _ _) = pPrint0 l s
+ppCon l (ConSyn s _ _ _) = pPrint0 l s
 
 -- Literals are tagged the way they appear in the combinator file:
 --  #   Int

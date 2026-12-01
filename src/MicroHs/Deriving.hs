@@ -234,16 +234,43 @@ conFieldTys (Constr evs ctx _ _ as) = map (subst gadtSub) (getFieldTys as)
     -- trigger substitution here.
     rawEqs = [ (t1, t2) | EApp (EApp (EVar eq) t1) t2 <- ctx
                         , eq == identTypeEq || eq == mkIdent "~" ]
-    -- Orient each equality with an existential side (if any) on the left.
-    oriented = concatMap (uncurry orient) rawEqs
-    orient (EVar v) t | v `elem` evNames, v `notElem` freeTyVars [t] = [(v, t)]
-    orient t (EVar v) | v `elem` evNames, v `notElem` freeTyVars [t] = [(v, t)]
-    orient _ _ = []
-    -- Later equalities win: a variable refined against several LHS
-    -- parameters (e.g. Diag :: x -> Diag x x, giving a$ ~ x and b$ ~ x)
-    -- maps to the last one, which is the parameter Functor/Foldable/
-    -- Traversable derive over. The occurs check keeps this acyclic.
-    inserted = foldl insert [] oriented
+    -- Equivalence classes over variables: a var-var equality merges
+    -- both sides whatever the orientation, so a reversed chain like
+    -- (b$ ~ y), (y ~ x) keeps b$ instead of overwriting (y := b$)
+    -- with (y := x) and losing the LHS parameter.
+    (classes, prefs) = foldl step ([], []) rawEqs
+    step (cls, prs) (t1, t2) =
+      case (t1, t2) of
+        (EVar v1, EVar v2) -> (mergeClass v1 v2 cls, prs)
+        (EVar v, t) | v `elem` evNames -> (cls, prs ++ [(v, t)])
+        (t, EVar v) | v `elem` evNames -> (cls, prs ++ [(v, t)])
+        _ -> (cls, prs)
+    mergeClass v1 v2 cls =
+      let hit  = [ cl | cl <- cls, any (`elem` [v1, v2]) cl ]
+          rest = [ cl | cl <- cls, not (any (`elem` [v1, v2]) cl) ]
+      in  nub (v1 : v2 : concat hit) : rest
+    -- Position of each variable's last occurrence.  The representative
+    -- of a class is the latest non-existential variable (e.g. Diag's
+    -- b$ for the class {a$, b$, x}), so later equalities win just like
+    -- before; an all-existential class maps to its latest member.
+    occ = [ (v, idx) | (idx, (t1, t2)) <- zip [(0 :: Int) ..] rawEqs
+                     , v <- freeTyVars [t1] ++ freeTyVars [t2] ]
+    lastPos v = maximum [ idx | (w, idx) <- occ, w == v ]
+    maxPos (v : vs) = foldl (\ a b -> if lastPos a > lastPos b then a else b) v vs
+    maxPos [] = impossible
+    rep cl = case filter (`notElem` evNames) cl of
+               []  -> maxPos cl
+               nxs -> maxPos nxs
+    -- Only existentials are substituted; other class members only
+    -- serve as representatives (a variable refined against several
+    -- LHS parameters maps to the last one, which is the parameter
+    -- Functor/Foldable/Traversable derive over).
+    repSub = [ (v, EVar r) | cl <- classes, let r = rep cl
+                           , v <- cl, v /= r, v `elem` evNames ]
+    -- Directed preferences (existential against a non-variable type)
+    -- override class representatives; later equalities win, and the
+    -- occurs check keeps the substitution acyclic.
+    inserted = foldl insert repSub prefs
     insert s (v, t) =
       let t' = subst s t
       in  if v `elem` freeTyVars [t'] then s
@@ -607,6 +634,8 @@ derRead mctx 0 lhs cs eread = do
         Left _ ->
           if isInfix then
             ePrec (snd $ fixLookup ident) $ EDo Nothing $ [SBind (xs !! 0) eReadField] ++ readNameInfix ++ [SBind (xs !! 1) eReadField, SThen (eReturn xe)]
+          else if null xs then
+            EDo Nothing $ readName ++ [SThen $ eReturn xe]
           else
             ePrec 10 $ EDo Nothing $ readName ++ map (\x -> SBind x eReadField) xs ++ [SThen $ eReturn xe]
         Right fs -> ePrec 11 $ EDo Nothing $ readName ++ [SThen $ eExpectPunc "{"] ++ intersperse (SThen $ eExpectPunc ",") (zipWith (\(f, _) x -> SBind x (eReadNamedField (unIdentPar f))) fs xs) ++ [SThen $ eExpectPunc "}", SThen $ eReturn xe]

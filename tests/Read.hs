@@ -2,6 +2,9 @@ module Read(main) where
 import Text.Read
 import Data.Int
 
+data A = A1 | A2 deriving (Show, Read)
+data P = P A A deriving (Show, Read)
+
 roundTrip :: (Read a, Show a, Eq a) => a -> Bool
 roundTrip x = read (show x) == x
 
@@ -64,3 +67,5 @@ main = do
   print (read "\"a\1111\&1c\"" :: String)
   print (read "\"\\\"\"" :: String)
   print (read "\"\\\\\"" :: String)
+  print (reads "P A1 A2" :: [(P, String)])
+  print (reads "P (A1) (A2)" :: [(P, String)])

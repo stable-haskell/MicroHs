@@ -657,8 +657,8 @@ pPatSyn = do
    )
   where
     -- A record pattern synonym head: 'Con { f1, f2, ... }'.
-    -- Tag the field kinds with '$recpat' so TypeCheck generates record
-    -- selectors and ConSyn field metadata while keeping AST compatibility.
+    -- Tag the field kinds with '$recpat' so TypeCheck stores the field
+    -- names in the ConSyn while keeping AST compatibility.
     pRecLHS = do
       i <- pUIdentSym
       fs <- pSpec '{' *> sepSEBy pLIdentSym comma <* pSpec '}'
