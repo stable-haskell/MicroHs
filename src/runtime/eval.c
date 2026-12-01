@@ -7641,7 +7641,11 @@ evalprimret(NODEPTR n, enum node_tag tag)
     unint64:
       switch (get_XTAG(p)) {
       case D_IND:        p = get_IND(p); goto unint64;
-      case T_NEG64:      if ((int64_t)x64u == INT64_MIN) raise_rts(exn_overflow); r64u = -x64u; break;
+      case T_NEG64:
+#if WANT_OVERFLOW
+                         if ((int64_t)x64u == INT64_MIN) raise_rts(exn_overflow);
+#endif
+                         r64u = -x64u; break;
       case T_UNEG64:     r64u = -x64u; break;
       case T_INV64:      r64u = ~x64u; break;
       case T_POPCOUNT64: ru = POPCOUNT64(x64u); SETINT(n, (value_t)ru); RET;
