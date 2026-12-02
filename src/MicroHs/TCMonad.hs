@@ -215,6 +215,7 @@ data Ctx
   deriving (Show)
 
 data TCState = TC {
+  useApplicativeDo :: Bool,
   moduleName  :: IdentModule,           -- current module name
   modulePackage :: String,              -- package being built, or main
   unique      :: Int,                   -- unique number

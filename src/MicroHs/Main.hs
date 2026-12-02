@@ -136,6 +136,8 @@ longUsage = usage ++ "\nOptions:\n" ++ details
       \--version          Print the version\n\
       \-XCPP              Run cpphs on source files\n\
       \-XNoCPP           Do not run cpphs on source files\n\
+      \-XApplicativeDo    Enable applicative do desugaring\n\
+      \-XNoApplicativeDo  Disable applicative do desugaring (default)\n\
       \-XNoImplicitPrelude  Do not add an implicit 'import Prelude'\n\
       \-XImplicitPrelude  Add an implicit 'import Prelude' (default)\n\
       \-z                 Compress the combinator code\n\

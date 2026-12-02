@@ -1,3 +1,4 @@
+{-# LANGUAGE ApplicativeDo #-}
 -- ApplicativeDo with `return` and a `let` mentioning a bound variable.
 module AppDoRet(main) where
 

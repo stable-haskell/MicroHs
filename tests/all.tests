@@ -147,6 +147,7 @@ GenericRep
 # Compiler simplification regressions
 AppDoRet
 AppDoZip
+AppDoDisabled
 BigTuple
 BootHsBoot
 DeriveEnumData

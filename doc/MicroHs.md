@@ -20,7 +20,9 @@ Contents:
 The language is an extended subset of [Haskell 2010](https://www.haskell.org/onlinereport/haskell2010/).
 
 Differences from Haskell 2010 and GHC:
-* All supported extensions are always enabled. The only exception is `CPP`, which must be turned on with `{-# LANGUAGE CPP #-}` or the `-XCPP` flag. Other `LANGUAGE` pragmas are ignored, so a pragma for an unsupported extension (e.g., `StrictData`), or one that turns something off (e.g., `NoImplicitPrelude`), has no effect.
+* Most supported extensions are always enabled. Enable `CPP` with `{-# LANGUAGE CPP #-}` or `-XCPP`.
+* `ApplicativeDo` is off by default. Enable it with `{-# LANGUAGE ApplicativeDo #-}` or `-XApplicativeDo`. A file's last `ApplicativeDo` or `NoApplicativeDo` setting in its header overrides the command-line default.
+* Other `LANGUAGE` pragmas are ignored.
 * Kind variables need an explicit `forall`.
 * Data type contexts are not supported.
 * `main` in the top module given to `mhs` is the program entry point, whatever the module is called.

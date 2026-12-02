@@ -1,3 +1,4 @@
+{-# LANGUAGE ApplicativeDo #-}
 -- ApplicativeDo over a type with no Monad instance (ZipList).
 module AppDoZip(main) where
 

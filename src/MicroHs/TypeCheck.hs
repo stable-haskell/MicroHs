@@ -232,7 +232,7 @@ typeCheck flags globs impt aimps (EModule mn exps defs) =
       case defs of
         SetTCState tcs : _ -> xTCStateToTCState tcs  -- hack to set the saved TCState
         _ -> mkTCState mn (maybe "main" (fst . splitNameVer) (buildPkg flags)) globs imps
-  in case tcRun (tcDefs flags impt defs) tc of
+  in case tcRun (tcDefs flags impt defs) tc{ useApplicativeDo = applicativeDo flags } of
        (tds, tcs) ->
          let
            thisMdl = (mn, mkTModule tds tcs)
@@ -585,7 +585,8 @@ mkTCState mdlName pkg globs mdls =
     -- Every import makes its names available qualified with one of these.
     quals = nub $ mdlName : [ fromMaybe mn mas | (ImportSpec _ _ _ mas _, TModule mn _ _ _ _ _) <- mdls ]
 
-  in TC { moduleName = mdlName,
+  in TC { useApplicativeDo = False,
+          moduleName = mdlName,
           modulePackage = pkg,
           unique = 1,
           fixTable = addPrimFixs allFixes,
@@ -3786,7 +3787,8 @@ tcExprR mt ae =
     EParen e -> tcExpr mt e
     EDo mmn ass -> do
       env <- gets valueTable
-      case if isNothing mmn then dsApplicativeDo env loc ass else Nothing of
+      active <- gets useApplicativeDo
+      case if active && isNothing mmn then dsApplicativeDo env loc ass else Nothing of
         Just appDo -> tcExpr mt appDo
         Nothing -> do
           case ass of

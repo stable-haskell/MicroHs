@@ -228,7 +228,9 @@ compileModule flags impt mn pathfn file = do
   -- ghc-compat (GHC.IO.Buffer) carries {-# LANGUAGE CPP, NoImplicitPrelude #-}
   -- without importing Prelude.
   let noImpPrel = noImplicitPrelude flags
-  ((dmdl, syms, imported, tTCDesug, tImp), _) <- compileModuleP flags impt (addPreludeImport noImpPrel pmdl)
+  let appDo = headerExtensionSetting "ApplicativeDo" file
+  ((dmdl, syms, imported, tTCDesug, tImp), _) <-
+    compileModuleWithHeader appDo flags impt (addPreludeImport noImpPrel pmdl)
 
   t4 <- liftIO getTimeMilli
   cmdl <- liftIO $ evaluate $ compileToCombinators dmdl
@@ -266,7 +268,10 @@ compileModule flags impt mn pathfn file = do
   return (cmdl, syms, tThis + tImp)
 
 compileModuleP :: Flags -> ImpType -> EModule -> CM ((TModule [LDef], Symbols, [(ImpType, IdentModule)], Time, Time), TCState)
-compileModuleP flags impt mdl@(EModule _ _ defs) = do
+compileModuleP = compileModuleWithHeader Nothing
+
+compileModuleWithHeader :: Maybe Bool -> Flags -> ImpType -> EModule -> CM ((TModule [LDef], Symbols, [(ImpType, IdentModule)], Time, Time), TCState)
+compileModuleWithHeader appDo flags impt mdl@(EModule _ _ defs) = do
   -- liftIO $ putStrLn $ showEModule mdl
   -- liftIO $ putStrLn $ showEDefs defs
   let
@@ -281,8 +286,9 @@ compileModuleP flags impt mdl@(EModule _ _ defs) = do
     -- is imported through a re-export or a restricted import list.
     genericImport = ImportSpec ImpNormal True genericsMdl (Just genericsAlias) Nothing
     generic = maybe [] (\tm -> [(genericImport, tm)]) (lookupCache genericsMdl cash)
+    localFlags = flags { applicativeDo = fromMaybe (applicativeDo flags) appDo }
     (tmdl, glob', syms, tcstate) =
-      typeCheck flags (getCacheTables cash) impt (zip specs impMdls ++ generic) mdl
+      typeCheck localFlags (getCacheTables cash) impt (zip specs impMdls ++ generic) mdl
   modify $ setCacheTables glob'
   dumpIf flags Dtypecheck $
     liftIO $ putStrLn $ "type checked:\n" ++ showTModule showEDefs tmdl ++ "-----\n"
@@ -327,11 +333,9 @@ addPreludeImport noImpPrel (EModule mn es ds) =
 -- pragmas appearing before the 'module' keyword (or the first top-level
 -- declaration). Skips '--' line comments and nested '{- ... -}' comments
 -- (as well as '#...'-style CPP output lines like '#line ...').
--- Returns Just True if the last NoImplicitPrelude mention disables the
--- implicit Prelude import, Just False if ImplicitPrelude re-enables it,
--- and Nothing if neither appears.
-headerPreludeSetting :: String -> Maybe Bool
-headerPreludeSetting file = scanHeader Nothing (dropBom (dropShebang file))
+-- The last positive or negative mention of the extension wins.
+headerExtensionSetting :: String -> String -> Maybe Bool
+headerExtensionSetting extension file = scanHeader Nothing (dropBom (dropShebang file))
   where
     dropShebang ('#':'!':cs) = dropWhile (/= '\n') cs
     dropShebang cs = cs
@@ -381,12 +385,11 @@ headerPreludeSetting file = scanHeader Nothing (dropBom (dropShebang file))
         (kw:rest) | map toLower kw == "options_ghc" -> foldl applyOpt cur (words (unwords rest))
         _ -> cur
       where
-        applyExt _ e | e == "NoImplicitPrelude" = Just True
-        applyExt c e | e == "ImplicitPrelude"   = Just False
-                     | otherwise                = c
-        applyOpt _ e | e == "-XNoImplicitPrelude" = Just True
-        applyOpt c e | e == "-XImplicitPrelude"   = Just False
-                     | otherwise                  = c
+        applyExt _ e | e == extension = Just True
+        applyExt _ e | e == "No" ++ extension = Just False
+        applyExt c _ = c
+        applyOpt c ('-':'X':e) = applyExt c e
+        applyOpt c _ = c
 
     splitComma :: String -> [String]
     splitComma s =

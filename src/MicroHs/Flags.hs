@@ -40,6 +40,7 @@ data Flags = Flags {
   fPgm       :: Maybe String, -- preprocessor for -F
   fArgs      :: [String],   -- arguments for preprocessor
   doF        :: Bool,       -- run preprocessor
+  applicativeDo :: Bool,    -- desugar applicative do blocks
   noImplicitPrelude :: Bool, -- disable the implicit 'import Prelude'
   interactive:: Bool,       -- enter interactive mode
   evalArg    :: Maybe String, -- evaluate an expression
@@ -87,6 +88,7 @@ defaultFlags = Flags {
   fPgm       = Nothing,
   fArgs      = [],
   doF        = False,
+  applicativeDo = False,
   noImplicitPrelude = False,
   interactive = False,
   evalArg     = Nothing,
@@ -110,6 +112,8 @@ dumpIf flags df act | df `elem` dfs || Dall `elem` dfs = act
 applyXFlag :: Flags -> String -> Maybe Flags
 applyXFlag f "NoImplicitPrelude" = Just f{ noImplicitPrelude = True }
 applyXFlag f "ImplicitPrelude"   = Just f{ noImplicitPrelude = False }
+applyXFlag f "ApplicativeDo"     = Just f{ applicativeDo = True }
+applyXFlag f "NoApplicativeDo"   = Just f{ applicativeDo = False }
 applyXFlag f "CPP"               = Just f{ doCPP = True }
 applyXFlag f "NoCPP"             = Just f{ doCPP = False }
 applyXFlag _ _                   = Nothing
