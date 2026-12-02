@@ -1,7 +1,7 @@
 -- ApplicativeDo with `return` and a `let` mentioning a bound variable.
 module AppDoRet(main) where
 
-import Prelude (IO, Int, Maybe(..), (+), (*), print, return)
+import Prelude (IO, Int, Maybe(..), (+), (*), (<*>), (=<<), print, pure, return)
 
 f :: Maybe Int -> Maybe Int
 f m = do
@@ -17,4 +17,5 @@ shadowed =
     return y
 
 main :: IO ()
-main = print (f (Just 21), f Nothing, shadowed)
+-- IO implements (<*>) with ap, which must still use monadic binds.
+main = print =<< (pure (,,) <*> pure (f (Just 21)) <*> pure (f Nothing) <*> pure shadowed)
