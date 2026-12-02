@@ -30,9 +30,9 @@ deriveStrat mctx newt lhs cs strat (narg, acls) =  -- narg is the number of argu
 --  trace ("deriveStrat " ++ show (mctx, newt, lhs, cs, strat, narg, cls)) $
   let c = cs!!0; cls = dropForallContext acls in
   case strat of
-    DerNone | newt && useNewt cls -> maybe (deriveNoHdr mctx narg lhs cs  cls)
-                                           (newtypeDer  mctx narg lhs  c acls)
-                                           (getViaM narg lhs c)
+    DerNone | newt && useNewt cls -> do
+                via <- getViaM narg lhs c
+                maybe (deriveNoHdr mctx narg lhs cs cls) (newtypeDer mctx narg lhs c acls) via
             | otherwise           -> deriveNoHdr mctx narg lhs cs  cls
     DerStock                      -> deriveNoHdr mctx narg lhs cs  cls
     DerNewtype | newt             -> newtypeDer  mctx narg lhs  c acls =<< getVia narg lhs c
@@ -914,15 +914,19 @@ derTraversable _ _ lhs _ e = cannotDerive lhs e
 -- In case there is no 'via V' we use CV=CT.
 -- Note the use of CT, not (CT a).  So the type wrapped by MkCN needs to be eta reduced.
 
-getViaM :: Int -> LHS -> Constr -> Maybe EType
-getViaM narg (_, iks) con =
-  let oldty = conFieldTys con !! 0                -- the underlying type, full
-  in  case etaReduce (takeEnd narg iks) oldty of  -- the underlying type, eta reduced
-        ([], rt) -> Just rt
-        _ -> Nothing
+getViaM :: Int -> LHS -> Constr -> T (Maybe EType)
+getViaM narg (_, iks) con = do
+  syns <- gets synTable
+  -- Eta-reducing a synonym before expansion can lose the information
+  -- that its last parameter is phantom or occurs under another functor.
+  let oldty = expandSyn' syns (conFieldTys con !! 0)
+  return $ case etaReduce (takeEnd narg iks) oldty of
+    ([], rt) -> Just rt
+    _ -> Nothing
 
 getVia :: Int -> LHS -> Constr -> T EType
-getVia narg lhs con = maybe (tcError (getSLoc lhs) "Bad newtype deriving") return $ getViaM narg lhs con
+getVia narg lhs con =
+  getViaM narg lhs con >>= maybe (tcError (getSLoc lhs) "Bad newtype deriving") return
 
 newtypeDer :: StandM -> Int -> LHS -> Constr -> EConstraint -> EType -> T [EDef]
 newtypeDer mctx narg lhs@(_tycon, iks) _con acls viaty = do
