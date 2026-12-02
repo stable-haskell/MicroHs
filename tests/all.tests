@@ -86,6 +86,7 @@ MString
 OrPat
 PartRed
 PatSyn
+RecordPatSyn
 Coerce
 Roles
 PatBind

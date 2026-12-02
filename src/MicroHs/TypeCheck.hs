@@ -3212,8 +3212,22 @@ tcDefsValue adefs = do
   -- Gather up all type signatures, and put them in the environment.
   -- Definitions with no type signature will be missing.
   mapM_ addValueType adefs
+  mn <- gets moduleName
+  let recPats = [(i, fields) | Pattern (i, vks) _ _ <- adefs
+                            , let fields = patSynFields vks
+                            , not (null fields)]
+      -- A selector's type becomes available when its pattern synonym's
+      -- type does. Follow that dependency when inferring unsigned bindings.
+      owners = M.fromList [(f', i) | (i, fields) <- recPats, f <- fields
+                                   , f' <- [f, qualIdent mn f]]
+  signedSelectors <- fmap concat $ forM recPats $ \ (i, fields) -> do
+    multCheck fields
+    vt <- gets valueTable
+    case stLookup "pattern synonym" (qualIdent mn i) vt of
+      Right (Entry _ t) -> addPatSyn fields t i >> addPatSynSelectors fields t
+      Left _            -> pure []
   defs <- concat<$> mapM (dsPatBind <=< dsEFieldsBind) adefs
-  let sccs = fst $ sccDefs defs
+  let sccs = fst $ sccDefs owners defs
       tcSCC (AcyclicSCC d@Pattern{}) = tcPatSyn d
       tcSCC (AcyclicSCC d) = tInferDefs [d]
       tcSCC (CyclicSCC ds) = tInferDefs ds
@@ -3227,7 +3241,7 @@ tcDefsValue adefs = do
 --  tcTrace $ "tcDefsValue: ------------ check"
   --  type check all definitions (the inferred ones will be rechecked)
   defs'' <- mapM (\ d -> do { tcReset; tcDefValue d}) defs'
-  let defs''' = concat signDefs ++ defs''
+  let defs''' = signedSelectors ++ concat signDefs ++ defs''
 --  traceM $ "tcDefsValue: ------------ done"
 --  traceM $ showEDefs defs'''
   pure defs'''
@@ -3235,8 +3249,8 @@ tcDefsValue adefs = do
 -- Find definitions without a type signature and split them
 -- into strongly connected components.
 -- Also return definitions with signatures.
-sccDefs :: [EDef] -> ([SCC EDef], [EDef])
-sccDefs defs =
+sccDefs :: M.Map Ident -> [EDef] -> ([SCC EDef], [EDef])
+sccDefs selectorOwners defs =
   let smap = M.fromList $ [ (i, ()) | Sign is _ <- defs, i <- is ]
       -- Split Fcn into those without and with type signatures
       (unsigns, signs) = partition noSign defs
@@ -3247,9 +3261,16 @@ sccDefs defs =
               hasNoSign i = isNothing $ M.lookup i smap
       -- split the unsigned defs into strongly connected components
       sccs = stronglyConnComp $ map node unsigns
-        where node d@(Fcn i e)             = (d, i, allVarsEqns e)  -- XXX should really be allFreeVars
-              node d@(Pattern (i, _) p me) = (d, i, allVarsPat p $ maybe [] allVarsEqns me)
-              node _ = undefined
+      node d@(Fcn i es) = (d, i, eqnDeps es)
+      node d@(Pattern (i, _) p me) =
+        (d, i, deps (patVars p) (allVarsPat p []) ++ maybe [] eqnDeps me)
+      node _ = undefined
+      eqnDeps es
+        | M.null selectorOwners = allVarsEqns es
+        | otherwise = concatMap (\ e@(Eqn ps (EAlts _ bs)) ->
+            deps (concatMap patVars ps ++ getBindsVars bs) (allVarsEqns [e])) es
+      deps bound = concatMap (\ v ->
+        v : [owner | Just owner <- [M.lookup v selectorOwners], v `notElem` bound])
   in  (sccs, signs)
 
 -- Infer a type for a strongly connected component of definitions.
@@ -3354,11 +3375,27 @@ addValueTypeClass :: EDef -> T ()
 addValueTypeClass (Class ctx (i, vks) fds ms) = addValueClass ctx i vks fds ms
 addValueTypeClass _ = return ()
 
--- Record pattern synonym binders carry this kind tag from the parser
--- (see pRecLHS); it is consumed here and never kind-checked.
-isRecPatKind :: EType -> Bool
-isRecPatKind (EVar d) = d == mkIdent "$recpat"
-isRecPatKind _ = False
+-- The parser tags record binders so positional binders never become selectors.
+patSynFields :: [IdKind] -> [FieldName]
+patSynFields vks = [f | IdKind f (EVar k) <- vks, k == mkIdent "$recpat"]
+
+-- Existential fields can be matched by name but cannot escape through
+-- a selector. Selectors need the required context of the pattern.
+patSynSelectorTypes :: [FieldName] -> EType -> [(Int, Ident, EType)]
+patSynSelectorTypes [] _ = []
+patSynSelectorTypes fields patTy =
+  let (reqVs, req, provVs, _, ty) = splitPatSynType patTy
+      (args, result) = getArrows ty
+      existentials = map idKindIdent provVs
+  in  [ (n, f, eForall reqVs $ etImplies req (result `tArrow` arg))
+      | (n, (f, arg)) <- zip [0..] (zip fields args)
+      , null (freeTyVars [arg] `intersect` existentials) ]
+
+addPatSynSelectors :: [FieldName] -> EType -> T [EDef]
+addPatSynSelectors fields ty =
+  forM (patSynSelectorTypes fields ty) $ \ (_, f, t) -> do
+    extValQTop f t
+    return (Sign [f] t)
 
 -- Add a pattern synonym to the symbol table.
 addPatSyn :: [FieldName] -> EType -> Ident -> T ()
@@ -3449,7 +3486,7 @@ qualIdent' mn i | isInstId i = i
 tcPatSyn :: EDef -> T [EDef]
 tcPatSyn (Pattern (ip, vks) p me) = do
 --  traceM $ "tcPatSyn: enter " ++ show (ip, vks, p, me)
-  let step [] t = tcPat (Check t) p
+  let step [] t = tcPat (Check t) =<< dsEFields p
       step (ik:iks) t = do
         (ti, tr) <- unArrow (getSLoc ik) t
         withExtVal (idKindIdent ik) ti $ step iks tr
@@ -3469,12 +3506,11 @@ tcPatSyn (Pattern (ip, vks) p me) = do
       ty4 = eForall' QImpl (sks' ++ vs) ty3      -- add the skolems tyvars
   ty5 <- canonPatSynType ty4
 --  traceM $ "tcPatSyn: tys " ++ show (ty0, ty1, ty2, ty3, ty4, ty5)
-  -- Record pattern synonym binders are tagged '$recpat' by the parser;
-  -- their names become the ConSyn field names for { f = p } matching.
-  let flds = [ f | IdKind f k <- vks, isRecPatKind k ]
-  addPatSyn flds ty5 ip
+  let fields = patSynFields vks
+  addPatSyn fields ty5 ip
+  selectors <- addPatSynSelectors fields ty5
 --  traceM ("tcPatSyn: after " ++ show (ip, ty5))
-  return [ Sign [ip] ty3 ]
+  return (Sign [ip] ty3 : selectors)
 tcPatSyn _ = impossible
 
 -- Add implicit forall
@@ -4908,7 +4944,7 @@ tcBinds axbs ta =
   -- find and check all type signatures
   istss <- mapM getSign xbs
   multCheck $ getBindsVars xbs
-  let (sccs, signs) = sccDefs xbs
+  let (sccs, signs) = sccDefs M.empty xbs
   withExtVals [ (i, t) | ists <- istss, (is, t) <- ists, i <- is ] $ do
     nbss <- mapM tcBindGrp sccs  -- Check a group of bindings, and extend symbol table
     nbs <- mapM tcBind signs     -- All types known, so check the bidings with signatures.
@@ -5282,9 +5318,16 @@ expandPatSyn (Pattern (i, vks) p me) = do
                    , eEqn [eDummy] no]
       match = eApps yes (map (EVar . idKindIdent) vks)
       dname = case ddata of Data (n, _) _ _ -> n; _ -> impossible
+      select (n, f, _) =
+        let loc = getSLoc f
+            x = EVar (mkIdentSLoc loc "field$")
+            ps = [if j == n then x else eDummy | j <- [0 .. length vks - 1]]
+            noField = mkExn loc (unIdent f) "recSelError"
+        in  Fcn f [eEqn [eApps (EVar i) ps] x, eEqn [eDummy] noField]
+      selectors = map select (patSynSelectorTypes (patSynFields vks) t)
   kvar <- newUVar    -- We don't care about the kind
   withTypeTable $ extValQTop dname kvar
-  pure $ maybeToList mexp ++ [pat, ddata]
+  pure $ maybeToList mexp ++ [pat, ddata] ++ selectors
 expandPatSyn d = pure [d]
 
 -- Add the matcher for a pattern synonym to the symbol table.
