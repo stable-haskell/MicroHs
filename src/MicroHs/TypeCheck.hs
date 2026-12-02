@@ -47,9 +47,6 @@ import Debug.Trace
 --primitiveKinds :: [String]
 --primitiveKinds = [nameType, nameConstraint, nameSymbol, nameNat]
 
-maxTuple :: Int
-maxTuple = 15
-
 deriveClassTypeable :: Bool
 deriveClassTypeable = True
 
@@ -73,7 +70,7 @@ emptyGlobTables = GlobTables { gSynTable = M.empty, gDataTable = M.fromList data
   -- XXX Could fill the initial symbol table from this
   where dataTuples :: [(Ident, EDef)]
         dataTuples = [ (con, Data (con, map (\ v -> IdKind v eDummy) vs) [Constr [] [] con False (Left $ map (\v-> (False, EVar v)) vs)] [])
-                     | n <- 0:[2..15]
+                     | n <- 0:[2..maxTuple]
                      , let con = tupleConstr noSLoc n
                      , let vs = map (mkIdent . ("a" ++) . show) [1 .. n] ]
 
@@ -228,7 +225,7 @@ typeCheck flags globs impt aimps (EModule mn exps defs) =
            allMdls = thisMdl : impMdls
            (texps, vexps) =
              let tys = typeTable tcs; vals = valueTable tcs; ast = assocTable tcs in
-             unzip $ map (getTVExps impMap tys vals ast) (gatherAssoc tys ast exps)
+             unzip $ map (getTVExps impMap tys vals ast) (gatherAssoc tys vals ast exps)
              where impMap = M.fromListWith (++) [(i, [m]) | (i, m) <- allMdls]
            fexps = map (tFixDefs . snd) allMdls
            sexps = synTable tcs
@@ -261,12 +258,27 @@ filterImports it@(ImportSpec _ _ _ _ Nothing, _) = it
 filterImports (imp@(ImportSpec _ _ _ _ (Just (hide, is))), TModule mn fx ts vs ds a) =
   let
     keep x xs = elem x xs /= hide
-    ivs  = [ i | ImpValue i <- is ]
+    -- A bare uppercase `C` (ImpTypeAbs) names a type/class and/or a data
+    -- constructor/pattern synonym, like GHC's IEThingAbs; `C()` and
+    -- `type C` (ImpTypeSome) name only the type/class.
+    iabs = [ i | ImpTypeAbs i <- is ]
+    allVs = map (\ (ValueExport i _) -> i) vs ++
+            concatMap (\ (TypeExport _ _ xvs) -> map (\ (ValueExport i _) -> i) xvs) ts
+    allTs = map (\ (TypeExport i _ _) -> i) ts
+    -- Bare names that actually name a type/class.
+    iabst = [ i | i <- iabs, i `elem` allTs ]
+    ivs  = [ i | ImpValue i <- is ] ++
+           -- When hiding, a bare name also hides data constructors and
+           -- pattern synonyms; when importing, only if it is not a type.
+           if hide then iabs else iabs \\ iabst
     vs'  = filter (\ (ValueExport i _) -> keep i ivs) vs ++
            if hide then []
            else [ ve | TypeExport _ _ ves <- ts, ve@(ValueExport i _) <- ves, i `elem` ivs ]
     aits = [ i | ImpTypeAll i <- is ]         -- all T(..) imports
-    its  = [ i | ImpTypeSome i _ <- is ] ++ aits
+    its  = [ i | ImpTypeSome i _ <- is ] ++ aits ++
+           if hide then iabs else iabst
+    -- A bare `C` in a positive list acts like `C()` when `C` is a type.
+    tss  = [ (i, xs) | ImpTypeSome i xs <- is ] ++ [ (i, []) | i <- iabs ]
     -- Hide the type name, but not all it's parts.
     -- Processing the TypeExport to extract the constructors/fields/methods/defaultmethods
     -- is done later in mkTCState, so we can't remove the export.
@@ -277,14 +289,12 @@ filterImports (imp@(ImportSpec _ _ _ _ (Just (hide, is))), TModule mn fx ts vs d
       if hide then
         let ok xs (ValueExport i _) = i `notElem` ivs && i `notElem` xs in
         [ TypeExport i e (filter (ok []) ves) | TypeExport i e ves <- ts, i `notElem` its ] ++   -- no hiding of these types, but maybe fields
-        [ r | TypeExport i e ves <- ts, ImpTypeSome i' xs <- is, i == i', r <- mkTypeExport i e (filter (ok xs) ves) ]
+        [ r | TypeExport i e ves <- ts, i `notElem` aits, (i', xs) <- tss, i == i',
+              r <- mkTypeExport i e (filter (ok xs) ves) ]
       else
         let ok xs (ValueExport i _) = i `elem` ivs || i `elem` xs || isDefaultMethodId i in
         [ TypeExport i e                 ves  | TypeExport i e ves <- ts, i `elem` aits ] ++
-        [ TypeExport i e (filter (ok xs) ves) | TypeExport i e ves <- ts, ImpTypeSome i' xs <- is, i == i' ]
-    allVs = map (\ (ValueExport i _) -> i) vs ++
-            concatMap (\ (TypeExport _ _ xvs) -> map (\ (ValueExport i _) -> i) xvs) ts
-    allTs = map (\ (TypeExport i _ _) -> i) ts
+        [ TypeExport i e (filter (ok xs) ves) | TypeExport i e ves <- ts, (i', xs) <- tss, i == i' ]
   in
     (if hide then
        id -- don't complain about missing hidden identifiers; we use it for compatibility
@@ -304,13 +314,15 @@ checkBad (i:_) _ =
 -- behaves the same as
 --   module M(T(a)) ...
 -- So for each type export item we gather up the associated selectors and add them.
-gatherAssoc :: TypeTable -> AssocTable -> [ExportItem] -> [ExportItem]
-gatherAssoc tys ast exps =
-  let vs = [ i | ExpValue i <- exps ]
+gatherAssoc :: TypeTable -> ValueTable -> AssocTable -> [ExportItem] -> [ExportItem]
+gatherAssoc tys vals ast exps =
+  let exported = [ (i, e) | ExpValue i <- exps
+                           , Right (Entry e _) <- [stLookup "export" i vals] ]
       gather :: ExportItem -> ExportItem
       gather (ExpTypeSome ti is) | is /= [dotDotIdent] =
-        let assc = [ i | ValueExport i _ <- getAssocs ast $ tyQIdent $ expLookup ti tys ]
-            xs = (assc `intersect` vs) \\ is
+        let same (ValueExport i (Entry e _)) = maybe False (eqEType e) (lookup i exported)
+            xs = [ i | ve@(ValueExport i _) <- getAssocs ast $ tyQIdent $ expLookup ti tys
+                     , same ve ] \\ is
         in  ExpTypeSome ti (xs ++ is)
       gather e = e
   in  map gather exps
@@ -1030,37 +1042,6 @@ expandSyn at = do
   chk rt
   return rt
 
--- Expand with the given synonym table.
-expandSyn' :: HasCallStack =>
-              SynTable -> EType -> EType
-expandSyn' syns = esyn
-  where
-    esyn = syn []
-    -- Expand synonyms that have enough arguments
-    syn ts t =
-      case t of
-        EApp f a -> syn (esyn a : ts) f
-        EVar i ->
-          case M.lookup i syns of
-            Nothing -> eApps t ts
-            Just (EForall _ vks tt) ->
-              let is = map idKindIdent vks
-                  s = zip is ts
-                  lis = length is
-                  lts = length ts
-              in  if lis > lts then
-                    eApps t ts
-                  else
-                    -- Too few arguments, just leave it alone
-                    syn (drop lis ts) (subst s tt)
-            Just _ -> impossible
-        EUVar _ -> eApps t ts
-        ESign a _ -> syn ts a   -- Throw away signatures, they don't affect unification
-        EForall b iks tt | null ts -> EForall b iks (esyn tt)
-        ELit _ (LStr _) -> t
-        ELit _ (LInteger _) -> t
-        _ -> impossiblePP t
-
 
 mapEType :: (EType -> EType) -> EType -> EType
 mapEType fn = rec
@@ -1719,11 +1700,6 @@ tcReset = modify $ \ ts -> ts{ uvarSubst = IM.empty }
 newUVar :: T EType
 newUVar = EUVar <$> newUniq
 
-newIdent :: SLoc -> String -> T Ident
-newIdent loc s = do
-  u <- newUniq
-  return $ mkIdentSLoc loc $ s ++ uniqIdentSep ++ show u
-
 tLookup :: HasCallStack =>
            String -> Ident -> T (Expr, EType)
 tLookup msg i = do
@@ -1908,8 +1884,7 @@ tcDefs flags impt ds = do
       mn <- gets moduleName
       return (dste' ++ mkBootSelLinks mn dste')
     ImpBoot ->
-      -- remove value definitions
-      return $ filter bootExportable dste'
+      return (filter bootExportable dste')
 
 bootExportable :: EDef -> Bool
 bootExportable (Fcn _ _) = False
@@ -2038,7 +2013,10 @@ tcExpandClassInst flags impt dst = do
   mapM_ addValueTypeClass dsf                           -- Add methods, needed while deriving
   dsd <-
     case impt of
-      ImpBoot -> return dsf
+      ImpBoot -> do
+        mn <- gets moduleName
+        addInstTable (concatMap (bootTypeables mn) dsf)
+        return dsf
       ImpNormal -> concat <$> mapM doDeriving dsf       -- Add derived instances
   dumpIf flags Dderive $
     tcTrace' $ "derived:\n" ++ showEDefs dsd
@@ -3565,37 +3543,40 @@ tcExprR mt ae =
           munify loc mt ttup
           return (ETuple ees)
     EParen e -> tcExpr mt e
-    EDo Nothing ass | Just appDo <- dsApplicativeDo loc ass -> tcExpr mt appDo
     EDo mmn ass -> do
-      case ass of
-        [] -> impossible
-        [as] ->
-          case as of
-            SThen a -> tcExpr mt a
-            s -> tcError (getSLoc s) "bad final do statement"
-        as : ss -> do
-          let mkQual name = maybe (mkBuiltin loc name) (\mn -> qualIdent mn (mkIdentSLoc loc name)) mmn
-          case as of
-            SBind p a -> do
-              nofail <- failureFree p
-              let
-                sbind = mkQual ">>="
-                x = eVarI loc "$b"
-                patAlt = [(p, simpleAlts $ EDo mmn ss)]
-                failMsg s = EApp (EVar (mkQual "fail")) (ELit loc (LStr s))
-                failAlt =
-                  if nofail then []
-                  else [(eDummy, simpleAlts $ failMsg "bind")]
-              tcExpr mt (EApp (EApp (EVar sbind) a)
-                              (eLam [x] (ECase x (patAlt ++ failAlt))))
-            SThen a -> do
-              let sthen = mkQual ">>"
-              tcExpr mt (EApp (EApp (EVar sthen) a) (EDo mmn ss))
+      env <- gets valueTable
+      case if isNothing mmn then dsApplicativeDo env loc ass else Nothing of
+        Just appDo -> tcExpr mt appDo
+        Nothing -> do
+          case ass of
+            [] -> impossible
+            [as] ->
+              case as of
+                SThen a -> tcExpr mt a
+                s -> tcError (getSLoc s) "bad final do statement"
+            as : ss -> do
+              let mkQual name = maybe (mkBuiltin loc name) (\mn -> qualIdent mn (mkIdentSLoc loc name)) mmn
+              case as of
+                SBind p a -> do
+                  nofail <- failureFree p
+                  let
+                    sbind = mkQual ">>="
+                    x = eVarI loc "$b"
+                    patAlt = [(p, simpleAlts $ EDo mmn ss)]
+                    failMsg s = EApp (EVar (mkQual "fail")) (ELit loc (LStr s))
+                    failAlt =
+                      if nofail then []
+                      else [(eDummy, simpleAlts $ failMsg "bind")]
+                  tcExpr mt (EApp (EApp (EVar sbind) a)
+                                  (eLam [x] (ECase x (patAlt ++ failAlt))))
+                SThen a -> do
+                  let sthen = mkQual ">>"
+                  tcExpr mt (EApp (EApp (EVar sthen) a) (EDo mmn ss))
 
-            SLet bs ->
-              tcExpr mt (ELet bs (EDo mmn ss))
+                SLet bs ->
+                  tcExpr mt (ELet bs (EDo mmn ss))
 
-            SRec xs -> tcExpr mt $ EDo mmn (dsSRec mmn (mkQual "_mfix") (mkQual "return") xs : ss)
+                SRec xs -> tcExpr mt $ EDo mmn (dsSRec mmn (mkQual "_mfix") (mkQual "return") xs : ss)
 
     ESectL e i -> tcLSect e i >>= tcExpr mt
     ESectR i e -> tcRSect i e >>= tcExpr mt
@@ -3670,28 +3651,38 @@ tcExprR mt ae =
     EListish (LFromThen   e1 e2)    -> tcExpr mt (enumCall loc "FromThen" [e1,e2])
     EListish (LFromThenTo e1 e2 e3) -> tcExpr mt (enumCall loc "FromThenTo" [e1,e2,e3])
     ESign e t -> do
+      tcm <- gets tcMode
+      case tcm of
+        TCType -> do
+          -- A kind signature `t :: k` at the type level (e.g. the empty
+          -- constraint `() :: Constraint`): check the kind, then the
+          -- type against it.
+          k' <- tcKind (Check sKind) t
+          e' <- tCheckTypeT k' e
+          munify loc mt k'
+          return (ESign e' k')
+        _ -> do
 {-
       -- As a hack, translate 'e :: T' to 'let s$999 :: T; s$999 = e in s$999'
       -- This will ensure that dictinaries are inserted in the right place.
       i <- newIdent (getSLoc e) "s"
       tcExpr mt $ ELet [Sign [i] t, Fcn i $ eEqns [] e] (EVar i)
 -}
-      -- XXX wrong for kind signatures
-      t' <- withTypeTable $ tCheckTypeTImpl QImpl kType t >>= expandSyn
-      case splitContext t' of
-        -- No context, handle this without a 'let' to avoid bloat.
-        ([], [], _) -> do
-          e' <- instSigma loc e t' mt
-          tCheckExpr t' e'
-        _ -> do
-          -- We have a forall/context.  As a hack, translate 'e :: T' to
-          -- let s$999 :: T; s$999 = e in s$999
-          -- This will ensure that dictinaries are inserted in the right place.
-          -- XXX Maybe it would be better to have this as part of the code above?
-          -- Or maybe do this rewrite all the time?
-          i <- newIdent (getSLoc e) "s"
-          let et = ELet [Sign [i] t, Fcn i $ eEqns [] e] (EVar i)
-          tcExpr mt et
+          t' <- withTypeTable $ tCheckTypeTImpl QImpl kType t >>= expandSyn
+          case splitContext t' of
+            -- No context, handle this without a 'let' to avoid bloat.
+            ([], [], _) -> do
+              e' <- instSigma loc e t' mt
+              tCheckExpr t' e'
+            _ -> do
+              -- We have a forall/context.  As a hack, translate 'e :: T' to
+              -- let s$999 :: T; s$999 = e in s$999
+              -- This will ensure that dictinaries are inserted in the right place.
+              -- XXX Maybe it would be better to have this as part of the code above?
+              -- Or maybe do this rewrite all the time?
+              i <- newIdent (getSLoc e) "s"
+              let et = ELet [Sign [i] t, Fcn i $ eEqns [] e] (EVar i)
+              tcExpr mt et
 
     -- Only happens in type&kind checking mode.
     EForall b vks t ->
@@ -3812,30 +3803,53 @@ dsSRec mmn imfix iret ss =
   let vs = eTuple $ map EVar $ concatMap getStmtBound ss
   in  SBind vs $ eAppI imfix $ eLam [ELazy True vs] $ EDo mmn (ss ++ [SThen $ eAppI iret vs])
 
--- Desugar an ApplicativeDo-compatible 'do' block (ending in @pure body@ where
--- none of the '<-'-bound variables appear in the statement actions or let-bindings)
--- into @let ... in fmap (\x1 ... xn -> body) e1 <*> ... <*> en@.
-dsApplicativeDo :: SLoc -> [EStmt] -> Maybe Expr
-dsApplicativeDo loc ass
+-- Use fmap and (<*>) when the actions are independent and the final
+-- statement returns a pure value. Preserve the scope of each do binding.
+dsApplicativeDo :: ValueTable -> SLoc -> [EStmt] -> Maybe Expr
+dsApplicativeDo env loc ass
   | length ass >= 2
   , SThen lastExpr <- last ass
-  , Just body <- unPure lastExpr
   , Just steps <- mapM toStep (init ass)
-  , let lets = [ bs | Left bs <- steps ]
-        binds = [ xe | Right xe <- steps ]
+  , let binds = [ xe | Right xe <- steps ]
+        lets = [ bs | Left bs <- steps ]
         boundVars = [ x | (x, _) <- binds, not (isDummyIdent x) ]
-        rhsVars = concatMap (allVarsExpr . snd) binds ++ concatMap (concatMap allVarsBind) lets
+        letVars = concatMap getBindsVars lets
+        local = boundVars ++ letVars
+        -- Once a let depends on an action result, keep it and following
+        -- lets under the fmap lambda so their mutual scope is preserved.
+        usesBound bs = any (`elem` boundVars) (concatMap allVarsBind bs)
+        (letsOut, letsIn) = break usesBound lets
+        floatedVars = getBindsVars (concat letsIn)
+        rhsVars = concatMap (allVarsExpr . snd) binds ++ concatMap (concatMap allVarsBind) letsOut
+        noCapture _ [] = True
+        noCapture seen (Right (x, e) : ss) =
+          (isDummyIdent x || x `notElem` seen) && noCapture (allVarsExpr e ++ seen) ss
+        noCapture seen (Left bs : ss) =
+          all (`notElem` seen) (getBindsVars bs) &&
+          noCapture (concatMap allVarsBind bs ++ seen) ss
+  , Just body <- unPure local lastExpr
   , ((_, e1) : rest) <- binds
-  , all (`notElem` rhsVars) boundVars =
-      let lam = eLam [ EVar x | (x, _) <- binds ] body
-          app0 = EApp (EApp (EVar (mkBuiltin loc "fmap")) lam) e1
-          appAll = foldl (\acc (_, ei) -> EApp (EApp (EVar (mkBuiltin loc "<*>")) acc) ei) app0 rest
-      in Just (foldr ELet appAll lets)
+  , resolves [] (mkBuiltin loc "fmap") ["Data.Functor.fmap"]
+  , null rest || resolves [] (mkBuiltin loc "<*>") ["Control.Applicative.<*>"]
+  , length (nub local) == length local
+  , noCapture [] steps
+  , all (`notElem` rhsVars) (boundVars ++ floatedVars) =
+      let lam = eLam [ EVar x | (x, _) <- binds ] (foldr ELet body letsIn)
+          app0 = eAppI2 (mkBuiltin loc "fmap") lam e1
+          appAll = foldl (\ acc (_, ei) -> eAppI2 (mkBuiltin loc "<*>") acc ei) app0 rest
+      in Just (foldr ELet appAll letsOut)
   | otherwise = Nothing
   where
-    unPure (EApp (EVar p) b) | unIdent (unQualIdent p) == "pure" = Just b
-    unPure (EOper (EVar p) [(op, b)]) | unIdent (unQualIdent p) == "pure", unIdent (unQualIdent op) == "$" = Just b
-    unPure _ = Nothing
+    resolves local i names =
+      i `notElem` local &&
+      case stLookup "" i env of
+        Right (Entry (EVar q) _) -> unIdent q `elem` names
+        _ -> False
+    pureNames = ["Control.Applicative.pure", "Control.Monad.return"]
+    unPure local (EApp (EVar p) b) | resolves local p pureNames = Just b
+    unPure local (EOper (EVar p) [(op, b)])
+      | resolves local p pureNames, resolves local op ["Data.Function.$"] = Just b
+    unPure _ _ = Nothing
     toStep (SBind (EVar x) e) | not (isConIdent x) = Just (Right (x, e))
     toStep (SThen e) = Just (Right (dummyIdent, e))
     toStep (SLet bs) = Just (Left bs)
@@ -5886,8 +5900,15 @@ showIdentClassInfo (i, (_vks, _ctx, cc, ms)) =
 -}
 
 doDeriving :: EDef -> T [EDef]
-doDeriving def@(Data    lhs cs ds)    = (def:) . concat <$> mapM (deriveDer False lhs  cs) (addTypeable (getSLoc lhs) ds)
-doDeriving def@(Newtype lhs  c ds)    = (def:) . concat <$> mapM (deriveDer True  lhs [c]) (addTypeable (getSLoc lhs) ds)
+doDeriving def@(Data    lhs cs ds)    = do
+  mn <- gets moduleName
+  ds' <- concat <$> mapM (deriveDer False lhs  cs) (addTypeable (getSLoc lhs) ds)
+  return (def : promTypeables ds mn cs ++ ds')
+doDeriving def@(Newtype lhs  c ds)    = do
+  mn <- gets moduleName
+  ds' <- concat <$> mapM (deriveDer True  lhs [c]) (addTypeable (getSLoc lhs) ds)
+  return (def : promTypeables ds mn [c] ++ ds')
+
 doDeriving (StandDeriving as _ act)   = do
   -- The StandDeriving has not been typechecked yet, so do it now.
   def@(StandDeriving s n ct) <- withTypeTable $ tcStand as act
@@ -5897,6 +5918,31 @@ doDeriving def@(Class _ (n, _) _ _) | unIdent n /= "~" && deriveClassTypeable = 
   mn <- gets moduleName
   return [def, mkTypeableInst mn n]
 doDeriving def                        = return [def]
+
+-- Every data/newtype constructor can be used as a promoted type
+-- constructor (DataKinds); give each an automatic Typeable instance,
+-- just like GHC does.  Respect an explicit `deriving ()` opt-out.
+promTypeables :: [Deriving] -> IdentModule -> [Constr] -> [EDef]
+promTypeables ds mn cs
+  | doNotDerive ds = []
+  | otherwise      = [ mkTypeableInst mn (promIdent c) | Constr _ _ c _ _ <- cs ]
+-- Boot modules need the same automatic instance headers as their real
+-- modules. Their implementations are linked from the real module.
+bootTypeables :: IdentModule -> EDef -> [InstDictC]
+bootTypeables mn def =
+  [ (EVar (mkInstId loc hdr), [], [], hdr, [])
+  | i <- names def
+  , let loc = getSLoc i
+        hdr = tApps (mkIdentSLoc loc nameDataTypeableTypeable) [EVar (qualIdent mn i)] ]
+  where
+    names (Data (t, _) cs ds)
+      | not (doNotDerive ds) = t : promoted cs
+    names (Newtype (t, _) c ds)
+      | not (doNotDerive ds) = t : promoted [c]
+    names (Class _ (n, _) _ _)
+      | unIdent n /= "~" && deriveClassTypeable = [n]
+    names _ = []
+    promoted cs = [ promIdent c | Constr _ _ c _ _ <- cs ]
 
 -- Add Data.Typeable to the derivings.
 -- Also skip all derivings (including Typeable) if it is says 'deriving ()'

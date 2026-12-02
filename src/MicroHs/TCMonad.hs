@@ -8,7 +8,7 @@ import Data.Functor.Identity
 import Control.Applicative
 import Control.Monad.Fail
 import Data.Functor
-import Data.List(nub)
+import Data.List(nub, splitAt)
 import MicroHs.Expr
 import MicroHs.Ident
 import qualified MicroHs.IdentMap as M
@@ -353,6 +353,11 @@ type T a = TC TCState a
 
 type Typed a = (a, EType)
 
+newIdent :: SLoc -> String -> T Ident
+newIdent loc s = do
+  u <- newUniq
+  return $ mkIdentSLoc loc $ s ++ uniqIdentSep ++ show u
+
 getAppCon :: HasCallStack => EType -> Ident
 getAppCon (EVar i) = i
 getAppCon (ECon i) = conIdent i
@@ -365,9 +370,50 @@ addConstraints :: [EConstraint] -> EType -> EType
 addConstraints []  t = t
 addConstraints cs  t = tupleConstraints cs `tImplies` t
 
+-- Tuples bigger than this are nested (see tupleConstraints).
+maxTuple :: Int
+maxTuple = 62
+
 tupleConstraints :: [EConstraint] -> EConstraint
 tupleConstraints [c] = c
-tupleConstraints cs  = tApps (tupleConstr noSLoc (length cs)) cs
+tupleConstraints cs =
+  case splitAt maxTuple cs of
+    (cs', []) -> tApps (tupleConstr noSLoc (length cs')) cs'
+    -- Constraint tuples bigger than maxTuple are nested; the solver
+    -- flattens nested tuples again (see getSuperClasses).
+    (a, b)    -> tupleConstraints [tupleConstraints a, tupleConstraints b]
+
+-- Expand with the given synonym table.
+expandSyn' :: HasCallStack =>
+              SynTable -> EType -> EType
+expandSyn' syns = esyn
+  where
+    esyn = syn []
+    -- Expand synonyms that have enough arguments
+    syn ts t =
+      case t of
+        EApp f a -> syn (esyn a : ts) f
+        EVar i ->
+          case M.lookup i syns of
+            Nothing -> eApps t ts
+            Just (EForall _ vks tt) ->
+              let is = map idKindIdent vks
+                  s = zip is ts
+                  lis = length is
+                  lts = length ts
+              in  if lis > lts then
+                    eApps t ts
+                  else
+                    -- Too few arguments, just leave it alone
+                    syn (drop lis ts) (subst s tt)
+            Just _ -> impossible
+        EUVar _ -> eApps t ts
+        ESign a _ -> syn ts a   -- Throw away signatures, they don't affect unification
+        EForall b iks tt | null ts -> EForall b iks (esyn tt)
+        ELit _ (LStr _) -> t
+        ELit _ (LInteger _) -> t
+        _ -> impossiblePP t
+
 
 -----------------------------------------------
 

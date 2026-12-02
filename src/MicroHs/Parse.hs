@@ -878,7 +878,9 @@ pImportSpec =
 pImportItem :: P ImportItem
 pImportItem =
       impType     <$> pUQIdentSym <*> pParens pConList
-  <|> ImpTypeSome <$> pUQIdentSym <*> pure []
+  -- A bare uppercase name is ImpTypeAbs, distinct from `C()`/`type C`
+  -- (ImpTypeSome), so hiding it can also hide a data constructor.
+  <|> ImpTypeAbs  <$> pUQIdentSym
   <|> ImpValue    <$> pLQIdentSym
   <|> ImpValue    <$> (pKeyword "pattern" *> pUQIdentSym)
   <|> impType     <$> (pKeyword "type" *> (pUQIdentSym <|> pLQIdentSymbol)) <*> (pParens pConList <|> pure [])
@@ -1106,7 +1108,10 @@ pEqns' ident oper test = do
       -- don't collect equations when of the form 'i = e'
       pure (name, [eqn])
     _ -> do
-      neqns <- many (semi *> pEqn ident oper (\ n l -> n == name && l == length ps))
+      -- A `;` before a newline yields both an explicit and a synthetic
+      -- `;`, so allow several here (e.g. `f x = 1; f y = 2` on one line
+      -- followed by a newline).
+      neqns <- many (some semi *> pEqn ident oper (\ n l -> n == name && l == length ps))
       pure (name, eqn : map snd neqns)
 
 pEqn :: P Ident -> P Ident -> (Ident -> Int -> Bool) -> P (Ident, Eqn)

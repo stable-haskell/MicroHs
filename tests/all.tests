@@ -140,3 +140,17 @@ NoImpPrelude
 DataKinds
 PolyFFI
 TypeFam
+
+# Compiler simplification regressions
+AppDoRet
+AppDoZip
+BigTuple
+BootHsBoot
+EmptyConstraint
+GatherAssoc
+HideEQ
+HidePun
+ImportCtor
+LetSCC
+PromTypeable
+SemiEqns
