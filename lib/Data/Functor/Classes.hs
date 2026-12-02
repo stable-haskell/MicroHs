@@ -29,7 +29,7 @@ import Data.List.NonEmpty (NonEmpty(..))
 import Data.Complex (Complex((:+)))
 import Data.Tuple (Solo (..))
 
-import GHC.Generics
+import GHC.Generics hiding (prec)
 
 import Text.Read
 import Text.Read.Internal
