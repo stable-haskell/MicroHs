@@ -140,6 +140,7 @@ NoImpPrelude
 DataKinds
 PolyFFI
 TypeFam
+FamilyExports
 
 # Compiler simplification regressions
 AppDoRet

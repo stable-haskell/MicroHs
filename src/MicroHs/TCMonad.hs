@@ -163,12 +163,23 @@ data FamFlavor
   = OpenTypeFam    -- open type family; instances may be added by any module
   | ClosedTypeFam  -- closed type family; fixed ordered equation list
   | DataFamily     -- data family; injective in all parameters
-  deriving (Eq, Show)
+  | AssociatedFam FamFlavor FamAssoc
+  deriving (Show)
 
 instance NFData FamFlavor where
   rnf OpenTypeFam = ()
   rnf ClosedTypeFam = ()
   rnf DataFamily = ()
+  rnf (AssociatedFam flavor assoc) = rnf flavor `seq` rnf assoc
+
+data FamAssoc = FamAssoc
+  { famOwner :: Ident                -- qualified class name
+  , famClassArgs :: [Maybe Int]       -- class argument for each family parameter
+  , famDefault :: Maybe FamEqn        -- template, instantiated for each class instance
+  } deriving (Show)
+
+instance NFData FamAssoc where
+  rnf (FamAssoc a b c) = rnf a `seq` rnf b `seq` rnf c
 
 -- One family equation: forall famEqnVars. famEqnPats ~ famEqnRhs.
 -- For open families each instance is one equation; for closed families
