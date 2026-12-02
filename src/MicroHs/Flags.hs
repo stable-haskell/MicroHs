@@ -1,9 +1,12 @@
 module MicroHs.Flags(
   Flags(..), verbosityGT, defaultFlags,
   DumpFlag(..), dumpIf, applyXFlag,
-  wantGMP) where
+  wantGMP, splitNameVer) where
 import qualified Prelude(); import MHSPrelude
+import Data.Char(isDigit)
 import MicroHs.Config
+import MicroHs.Error(mhsError)
+import MicroHs.Lex(readInt)
 
 data Flags = Flags {
   verbose    :: Int,        -- verbosity level
@@ -110,3 +113,11 @@ applyXFlag f "ImplicitPrelude"   = Just f{ noImplicitPrelude = False }
 applyXFlag f "CPP"               = Just f{ doCPP = True }
 applyXFlag f "NoCPP"             = Just f{ doCPP = False }
 applyXFlag _ _                   = Nothing
+
+splitNameVer :: String -> (String, Version)
+splitNameVer s =
+  case span (\ c -> isDigit c || c == '.') (reverse s) of
+    (rver, '-':rname) | not (null is)  -> (reverse rname, makeVersion is)
+      where is = readVersion (reverse rver)
+    _ -> mhsError $ "package name not of the form name-version:" ++ show s
+  where readVersion = map readInt . words . map (\ c -> if c == '.' then ' ' else c)

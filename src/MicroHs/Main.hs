@@ -23,7 +23,6 @@ import MicroHs.FFI
 import MicroHs.Flags
 import MicroHs.Ident
 import MicroHs.Interactive
-import MicroHs.Lex(readInt)
 import MicroHs.List
 import MicroHs.MakeCArray
 import MicroHs.Package
@@ -286,14 +285,6 @@ mainNoCode flags amns = do
   t2 <- getTimeMilli
   when (verbose flags > 0) $
     putStrLn $ "Build time " ++ show (t2 - t1) ++ " ms"
-
-splitNameVer :: String -> (String, Version)
-splitNameVer s =
-  case span (\ c -> isDigit c || c == '.') (reverse s) of
-    (rver, '-':rname) | not (null is)  -> (reverse rname, makeVersion is)
-      where is = readVersion (reverse rver)
-    _ -> mhsError $ "package name not of the form name-version:" ++ show s
-  where readVersion = map readInt . words . map (\ c -> if c == '.' then ' ' else c)
 
 -- Take a file name of a package, or just a package name,
 -- return the full name of the package file.

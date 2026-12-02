@@ -275,9 +275,14 @@ compileModuleP flags impt mdl@(EModule _ _ defs) = do
   (impMdls, _, tImps) <- unzip3 <$> mapM (uncurry $ compileModuleCached flags) imported
 
   t3 <- liftIO getTimeMilli
-  glob <- gets getCacheTables
+  cash <- get
   let
-    (tmdl, glob', syms, tcstate) = typeCheck flags glob impt (zip specs impMdls) mdl
+    -- Deriving uses the full representation interface even when Generic
+    -- is imported through a re-export or a restricted import list.
+    genericImport = ImportSpec ImpNormal True genericsMdl (Just genericsAlias) Nothing
+    generic = maybe [] (\tm -> [(genericImport, tm)]) (lookupCache genericsMdl cash)
+    (tmdl, glob', syms, tcstate) =
+      typeCheck flags (getCacheTables cash) impt (zip specs impMdls ++ generic) mdl
   modify $ setCacheTables glob'
   dumpIf flags Dtypecheck $
     liftIO $ putStrLn $ "type checked:\n" ++ showTModule showEDefs tmdl ++ "-----\n"

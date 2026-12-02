@@ -1,4 +1,3 @@
--- This is a dummy module so deriving Generic can be spoofed.
 module GHC.Generics(
   -- * Generic representation types
     V1, U1(..), Par1(..), Rec1(..), K1(..), M1(..)
@@ -14,13 +13,13 @@ module GHC.Generics(
   , D1, C1, S1, D, C, S
 
   -- * Meta-information
-  -- , Datatype(..), Constructor(..), Selector(..)
-  -- , Fixity(..), FixityI(..), Associativity(..), prec
-  -- , SourceUnpackedness(..), SourceStrictness(..), DecidedStrictness(..)
-  -- , Meta(..)
+  , Datatype(..), Constructor(..), Selector(..)
+  , Fixity(..), FixityI(..), Associativity(..), prec
+  , SourceUnpackedness(..), SourceStrictness(..), DecidedStrictness(..)
+  , Meta(..)
 
   -- * Generic type classes
-  , Generic(..), Rep
+  , Generic(..)
   , Generic1(..), Rep1
 
   -- * Generic wrapper
@@ -33,25 +32,23 @@ import Control.Monad(MonadPlus(..))
 import Control.Monad.Fix
 import Data.Coerce(coerce)
 import Data.Traversable
+import Data.Proxy(Proxy(..))
+import Data.TypeLits(KnownNat(..), KnownSymbol(..), Nat, Symbol)
 
 -----------------
 -- Imports for 'deriving instance'
 --import Data.Complex
 import Data.Int
 import Data.Monoid
-import Data.Ratio
+import Data.Ratio_Type(Ratio(..))
 import Data.Tuple
 import Data.Word
 -----------------
 
 class Generic a where
+  type Rep a :: Type -> Type
   from :: a -> Rep a x
   to :: Rep a x -> a
-  from _ = errGeneric
-  to _ = errGeneric
-
-type Rep :: Type -> Type -> Type
-data Rep a x
 
 type Generic1 :: forall (k :: Kind) . (k -> Type) -> Constraint
 class Generic1 f where
@@ -64,7 +61,7 @@ type Rep1 :: forall (k :: Kind) . (k -> Type) -> k -> Type
 data Rep1 f a
 
 errGeneric :: a
-errGeneric = error "MicroHs does not implement Generic yet"
+errGeneric = error "MicroHs does not implement Generic1 yet"
 
 --------------------------------------------------------------------------------
 -- 'Generic' wrapper
@@ -366,8 +363,7 @@ deriving instance Foldable f => Foldable (M1 i c f)
 deriving instance Traversable f => Traversable (M1 i c f)
 
 -- | Meta-information (constructor names, etc.)
-type M1 :: forall (k :: Kind) . Type -> Type -> (k -> Type) -> k -> Type
--- XXX: c :: Meta
+type M1 :: forall (k :: Kind) . Type -> Meta -> (k -> Type) -> k -> Type
 newtype M1 i c f p =
     M1 { unM1 :: f p }
   deriving ( Eq       -- ^ @since base-4.7.0.0
@@ -514,26 +510,219 @@ type C1 = M1 C
 type S1 = M1 S
 
 --------------------------------------------------------------------------------
+-- Metadata
+--------------------------------------------------------------------------------
+
+data Meta = MetaData Symbol Symbol Symbol Bool
+          | MetaCons Symbol FixityI Bool
+          | MetaSel (Maybe Symbol) SourceUnpackedness SourceStrictness DecidedStrictness
+
+data Fixity = Prefix | Infix Associativity Int
+  deriving (Eq, Ord, Read, Show)
+
+data FixityI = PrefixI | InfixI Associativity Nat
+
+data Associativity = LeftAssociative | RightAssociative | NotAssociative
+  deriving (Eq, Ord, Read, Show)
+
+data SourceUnpackedness = NoSourceUnpackedness | SourceNoUnpack | SourceUnpack
+  deriving (Eq, Ord, Read, Show)
+
+data SourceStrictness = NoSourceStrictness | SourceLazy | SourceStrict
+  deriving (Eq, Ord, Read, Show)
+
+data DecidedStrictness = DecidedLazy | DecidedStrict | DecidedUnpack
+  deriving (Eq, Ord, Read, Show)
+
+prec :: Fixity -> Int
+prec Prefix = 10
+prec (Infix _ n) = n
+
+class Datatype (d :: Meta) where
+  datatypeName :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t d f a -> String
+  moduleName   :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t d f a -> String
+  packageName  :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t d f a -> String
+  isNewtype    :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t d f a -> Bool
+  isNewtype _ = False
+
+instance (KnownSymbol name, KnownSymbol mdl, KnownSymbol pkg, KnownBool nt)
+    => Datatype ('MetaData name mdl pkg nt) where
+  datatypeName _ = symbolVal (Proxy :: Proxy name)
+  moduleName   _ = symbolVal (Proxy :: Proxy mdl)
+  packageName  _ = symbolVal (Proxy :: Proxy pkg)
+  isNewtype    _ = boolVal (Proxy :: Proxy nt)
+
+class Constructor (c :: Meta) where
+  conName     :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t c f a -> String
+  conFixity   :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t c f a -> Fixity
+  conIsRecord :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t c f a -> Bool
+  conFixity _ = Prefix
+  conIsRecord _ = False
+
+instance (KnownSymbol name, KnownFixity fix, KnownBool record)
+    => Constructor ('MetaCons name fix record) where
+  conName     _ = symbolVal (Proxy :: Proxy name)
+  conFixity   _ = fixityVal (Proxy :: Proxy fix)
+  conIsRecord _ = boolVal   (Proxy :: Proxy record)
+
+class Selector (s :: Meta) where
+  selName                 :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t s f a -> String
+  selSourceUnpackedness   :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t s f a -> SourceUnpackedness
+  selSourceStrictness     :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t s f a -> SourceStrictness
+  selDecidedStrictness    :: forall (k :: Kind) (t :: Meta -> (k -> Type) -> k -> Type) f a . t s f a -> DecidedStrictness
+
+instance (KnownSelectorName name, KnownUnpackedness u, KnownStrictness s, KnownDecidedStrictness d)
+    => Selector ('MetaSel name u s d) where
+  selName               _ = selectorNameVal      (Proxy :: Proxy name)
+  selSourceUnpackedness _ = unpackednessVal      (Proxy :: Proxy u)
+  selSourceStrictness   _ = strictnessVal        (Proxy :: Proxy s)
+  selDecidedStrictness  _ = decidedStrictnessVal (Proxy :: Proxy d)
+
+class KnownBool (b :: Bool) where
+  boolVal :: Proxy b -> Bool
+
+instance KnownBool 'False where
+  boolVal _ = False
+
+instance KnownBool 'True where
+  boolVal _ = True
+
+class KnownSelectorName (s :: Maybe Symbol) where
+  selectorNameVal :: Proxy s -> String
+
+instance KnownSelectorName 'Nothing where
+  selectorNameVal _ = ""
+
+instance KnownSymbol name => KnownSelectorName ('Just name) where
+  selectorNameVal _ = symbolVal (Proxy :: Proxy name)
+
+class KnownFixity (f :: FixityI) where
+  fixityVal :: Proxy f -> Fixity
+
+instance KnownFixity 'PrefixI where
+  fixityVal _ = Prefix
+
+instance (KnownAssociativity a, KnownNat n) => KnownFixity ('InfixI a n) where
+  fixityVal _ = Infix (associativityVal (Proxy :: Proxy a)) (fromInteger (natVal (Proxy :: Proxy n)))
+
+class KnownAssociativity (a :: Associativity) where
+  associativityVal :: Proxy a -> Associativity
+
+instance KnownAssociativity 'LeftAssociative where
+  associativityVal _ = LeftAssociative
+
+instance KnownAssociativity 'RightAssociative where
+  associativityVal _ = RightAssociative
+
+instance KnownAssociativity 'NotAssociative where
+  associativityVal _ = NotAssociative
+
+class KnownUnpackedness (u :: SourceUnpackedness) where
+  unpackednessVal :: Proxy u -> SourceUnpackedness
+
+instance KnownUnpackedness 'NoSourceUnpackedness where
+  unpackednessVal _ = NoSourceUnpackedness
+
+instance KnownUnpackedness 'SourceNoUnpack where
+  unpackednessVal _ = SourceNoUnpack
+
+instance KnownUnpackedness 'SourceUnpack where
+  unpackednessVal _ = SourceUnpack
+
+class KnownStrictness (s :: SourceStrictness) where
+  strictnessVal :: Proxy s -> SourceStrictness
+
+instance KnownStrictness 'NoSourceStrictness where
+  strictnessVal _ = NoSourceStrictness
+
+instance KnownStrictness 'SourceLazy where
+  strictnessVal _ = SourceLazy
+
+instance KnownStrictness 'SourceStrict where
+  strictnessVal _ = SourceStrict
+
+class KnownDecidedStrictness (s :: DecidedStrictness) where
+  decidedStrictnessVal :: Proxy s -> DecidedStrictness
+
+instance KnownDecidedStrictness 'DecidedLazy where
+  decidedStrictnessVal _ = DecidedLazy
+
+instance KnownDecidedStrictness 'DecidedStrict where
+  decidedStrictnessVal _ = DecidedStrict
+
+instance KnownDecidedStrictness 'DecidedUnpack where
+  decidedStrictnessVal _ = DecidedUnpack
+
+--------------------------------------------------------------------------------
 -- Derived instances
 --------------------------------------------------------------------------------
 
 -- deriving Data.Complex causes a cycle.
 -- Maybe break up this module to keep the Rep types in another module?
 
-deriving instance Generic Bool
-deriving instance Generic Char
-deriving instance Generic Int
-deriving instance Generic Int8
-deriving instance Generic Int16
-deriving instance Generic Int32
-deriving instance Generic Int64
-deriving instance Generic Integer
-deriving instance Generic Word
-deriving instance Generic Word8
-deriving instance Generic Word16
-deriving instance Generic Word32
-deriving instance Generic Word64
+-- Primitive and abstract numeric types are opaque to generic consumers.
+-- Keep their existing instances and carry their values as a single leaf.
+instance Generic Char where
+  type Rep Char = Rec0 Char
+  from = K1
+  to = unK1
 
+instance Generic Int where
+  type Rep Int = Rec0 Int
+  from = K1
+  to = unK1
+
+instance Generic Int8 where
+  type Rep Int8 = Rec0 Int8
+  from = K1
+  to = unK1
+
+instance Generic Int16 where
+  type Rep Int16 = Rec0 Int16
+  from = K1
+  to = unK1
+
+instance Generic Int32 where
+  type Rep Int32 = Rec0 Int32
+  from = K1
+  to = unK1
+
+instance Generic Int64 where
+  type Rep Int64 = Rec0 Int64
+  from = K1
+  to = unK1
+
+instance Generic Integer where
+  type Rep Integer = Rec0 Integer
+  from = K1
+  to = unK1
+
+instance Generic Word where
+  type Rep Word = Rec0 Word
+  from = K1
+  to = unK1
+
+instance Generic Word8 where
+  type Rep Word8 = Rec0 Word8
+  from = K1
+  to = unK1
+
+instance Generic Word16 where
+  type Rep Word16 = Rec0 Word16
+  from = K1
+  to = unK1
+
+instance Generic Word32 where
+  type Rep Word32 = Rec0 Word32
+  from = K1
+  to = unK1
+
+instance Generic Word64 where
+  type Rep Word64 = Rec0 Word64
+  from = K1
+  to = unK1
+
+deriving instance Generic Bool
 --deriving instance Generic (Complex a)
 deriving instance Generic [a]
 deriving instance Generic (Maybe a)

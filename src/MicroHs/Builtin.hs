@@ -3,6 +3,7 @@ module MicroHs.Builtin(
   builtinMdlQ,
   mkBuiltin,
   mkBuiltinQ,
+  genericsMdl, genericsAlias,
   ) where
 import qualified Prelude(); import MHSPrelude
 import MicroHs.Ident
@@ -24,3 +25,8 @@ mkBuiltin loc name = qualIdent builtinMdl (mkIdentSLoc loc name)
 -- Identifier for a builtin that is already renamed.
 mkBuiltinQ :: SLoc -> String -> Ident
 mkBuiltinQ loc name = qualIdent builtinMdlQ (mkIdentSLoc loc name)
+
+-- Qualifier for the representation types and constructors used by deriving.
+genericsMdl, genericsAlias :: Ident
+genericsMdl = mkIdent "GHC.Generics"
+genericsAlias = mkIdent "G@"

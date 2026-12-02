@@ -230,7 +230,7 @@ typeCheck flags globs impt aimps (EModule mn exps defs) =
     tc =
       case defs of
         SetTCState tcs : _ -> xTCStateToTCState tcs  -- hack to set the saved TCState
-        _ -> mkTCState mn globs imps
+        _ -> mkTCState mn (maybe "main" (fst . splitNameVer) (buildPkg flags)) globs imps
   in case tcRun (tcDefs flags impt defs) tc of
        (tds, tcs) ->
          let
@@ -517,8 +517,8 @@ mkTModule tds tcs =
 getAssocs :: (HasCallStack) => AssocTable -> Ident -> [ValueExport]
 getAssocs at ai = fromMaybe [] $ M.lookup ai at
 
-mkTCState :: IdentModule -> GlobTables -> [(ImportSpec, TModule a)] -> TCState
-mkTCState mdlName globs mdls =
+mkTCState :: IdentModule -> String -> GlobTables -> [(ImportSpec, TModule a)] -> TCState
+mkTCState mdlName pkg globs mdls =
   let
     allValues :: ValueTable
     allValues =
@@ -585,6 +585,7 @@ mkTCState mdlName globs mdls =
     quals = nub $ mdlName : [ fromMaybe mn mas | (ImportSpec _ _ _ mas _, TModule mn _ _ _ _ _) <- mdls ]
 
   in TC { moduleName = mdlName,
+          modulePackage = pkg,
           unique = 1,
           fixTable = addPrimFixs allFixes,
           typeTable = foldr (uncurry stInsertGlbA) allTypes (primTypes ++ primPromotedTypes),
@@ -645,16 +646,17 @@ withTypeTable ta = do
   otcm <- gets tcMode
   vt <- gets valueTable
   tt <- gets typeTable
-  putValueTable tt            -- use type table as value table
   let
     tcm = succ otcm
-    next = case tcm of { TCType -> primKindTable; TCKind -> primSortTable; _ -> undefined }
-  putTypeTable next           -- use kind/sort table as type table
+    next = case tcm of { TCType -> primKindTable; TCKind -> vt; _ -> stEmpty }
+  putValueTable (if tcm == TCSort then primSortTable else tt)
+  -- Keep the type names in scope during sort checking for DataKinds.
+  putTypeTable next
   putTCMode tcm
   a <- ta
   tt' <- gets valueTable
   putValueTable vt
-  putTypeTable tt'
+  putTypeTable (if tcm == TCSort then tt else tt')
   putTCMode otcm
   return a
 
@@ -1606,8 +1608,16 @@ unifyR loc o t1@(EApp f1 a1) t2@(EApp f2 a2) = do
     case (getAppM t1, getAppM t2) of
       (Just (h1, as1), Just (h2, as2))
         | h1 == h2, Just (_, fi) <- mfi1, not (famDecomposable fi) ->
-            -- Same-headed non-injective family: never decompose (P0-2).
-            unifyStuck loc o t1 t2
+            if length as1 > famArity fi && length as2 > famArity fi
+              then do
+                -- A reduced family may erase the extra arguments. Split
+                -- the applications only if both saturated heads stay stuck.
+                r1 <- derefUVar t1 >>= expandSynFam
+                r2 <- derefUVar t2 >>= expandSynFam
+                if eqEType r1 t1 && eqEType r2 t2
+                  then do { unifyR loc o f1 f2; unifyR loc o a1 a2 }
+                  else unifyR loc o r1 r2
+              else unifyStuck loc o t1 t2
         | h1 == h2, length as1 == length as2 ->
             mapM_ (\ (x, y) -> unifyR loc o x y) (zip as1 as2)
         | h1 == h2 -> unifyStuck loc o t1 t2
@@ -1779,6 +1789,15 @@ tLookupV i = do
       case stLookupST (promLookupIdent i) env of
         STOne (Entry e s) -> return (sloc e, s)
         STMany es | [Entry e s] <- nub es -> return (sloc e, s)
+        _ -> tLookup (msgTCMode tcm) i
+    STNone | tcm == TCKind && isConIdent i -> do
+      types <- gets typeTable
+      case stLookupST i types of
+        STOne (Entry e k) -> do
+          (ks, r) <- getArrows . dropForall <$> derefUVar k
+          if eqEType r kType && all (eqEType kType) ks then
+            return (sloc e, foldr (const (sArrow sKind)) sKind ks)
+          else tLookup (msgTCMode tcm) i
         _ -> tLookup (msgTCMode tcm) i
     _ -> tLookup (msgTCMode tcm) i       -- generate the error normally
 
@@ -2011,6 +2030,17 @@ tcAddInfix _ = return ()
 -- Kind check type definitions
 tcDefsType :: HasCallStack => [EDef] -> T [EDef]
 tcDefsType ds = withTypeTable $ do
+  -- Local datatypes can occur in kind signatures before their own
+  -- declarations are checked. Give their promoted names a provisional
+  -- sort from the declaration's arity.
+  kinds <- gets typeTable
+  mn <- gets moduleName
+  let addKind (i, args) tab =
+        let qi = qualIdent mn i
+            entry = Entry (EVar qi) (foldr (const (sArrow sKind)) sKind args)
+        in stInsertGlbU i [entry] (stInsertGlbQ qi [entry] tab)
+      kindHeads = [lhs | Data lhs _ _ <- ds] ++ [lhs | Newtype lhs _ _ <- ds]
+  putTypeTable (foldr addKind kinds kindHeads)
   kindSigs <- getKindSigns ds
   mapM_ (addTypeKind kindSigs) ds              -- Add the kind of each type to the environment
   mapM_ (addFamHead kindSigs) ds              -- Register family heads (flavor/arity/kinds)

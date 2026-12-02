@@ -1006,12 +1006,92 @@ anyclassDer mctx _ lhs cls = do
 
 --------------------------------------------
 
+-- Split at the midpoint for both the representation type and the
+-- corresponding term. This gives sums and products logarithmic depth.
+balanced :: b -> (a -> b) -> (b -> b -> b) -> [a] -> b
+balanced empty leaf branch = go
+  where
+    go [] = empty
+    go [a] = leaf a
+    go as = let (ls, rs) = splitAt (length as `div` 2) as
+            in branch (go ls) (go rs)
+
 derGeneric :: Deriver
-derGeneric mctx 0 lhs cs egeneric = do
-  hdr <- mkHdr mctx lhs cs egeneric
-  let
-    inst = Instance hdr [] []
-  return [inst]
+derGeneric mctx 0 lhs@(name, vars) cs egeneric = do
+  hdr <- mkHdr mctx lhs [] egeneric
+  mn <- getDefModuleName mctx
+  here <- gets moduleName
+  pkg <- gets modulePackage
+  dtable <- gets dataTable
+  fixity <- getFixLookup mctx
+  let loc = getSLoc egeneric
+      ty = last (snd (getApp (dropForallContext hdr)))
+      args = snd (getApp ty)
+      fieldSub = zip (map idKindIdent vars) args
+      qname = qualIdent mn name
+      isNewtype = case M.lookup qname dtable of
+                    Just Newtype{} -> True
+                    _              -> False
+      genericName = if here == genericsMdl then genericsMdl else genericsAlias
+      gen s = qualIdent genericName (mkIdentSLoc loc s)
+      app s = tApps (gen s)
+      atom s = app s []
+      prom s = atom ("'" ++ s)
+      lit = ELit loc . LStr
+      builtin s = mkBuiltin loc s
+      bool b = EVar $ builtin (if b then "'True" else "'False")
+      -- Standalone base instances may also be compiled from source when
+      -- no package build is active.
+      declaredPackage = if here == genericsMdl && pkg == "main" then "base" else pkg
+      datatypeMeta = app "'MetaData" [lit (unIdent name), lit (unIdent mn), lit declaredPackage, bool isNewtype]
+      constructorMeta (Constr _ _ c infx fs) =
+        app "'MetaCons" [lit (unIdent c), constructorFixity c infx, bool (isRecord fs)]
+      constructorFixity c True =
+        let (assoc, precedence) = fixity c
+            associativity = case assoc of
+                              AssocLeft  -> "LeftAssociative"
+                              AssocRight -> "RightAssociative"
+                              AssocNone  -> "NotAssociative"
+        in app "'InfixI" [prom associativity, ELit loc (LInteger (toInteger precedence))]
+      constructorFixity _ False = prom "PrefixI"
+      isRecord (Right _) = True
+      isRecord (Left _)  = False
+      fieldInfo (Left fs) = [ (EVar (builtin "'Nothing"), strict) | (strict, _) <- fs ]
+      fieldInfo (Right fs) =
+        [ (tApps (builtin "'Just") [lit (unIdent f)], strict) | (f, (strict, _)) <- fs ]
+      selector ((label, strict), fieldTy) =
+        let strictness = if strict then "SourceStrict" else "NoSourceStrictness"
+            decided = if strict then "DecidedStrict" else "DecidedLazy"
+            meta = app "'MetaSel" [label, prom "NoSourceUnpackedness", prom strictness, prom decided]
+        in app "S1" [meta, app "Rec0" [EQVar (subst fieldSub fieldTy) kType]]
+      constructor c@(Constr _ _ _ _ fs) =
+        app "C1" [constructorMeta c, balanced (atom "U1") selector (bin ":*:") (zip (fieldInfo fs) (conFieldTys c))]
+      bin s a b = app s [a, b]
+      rep = app "D1" [datatypeMeta, balanced (atom "V1") constructor (bin ":+:") cs]
+      tyInst = TypeInst [] (qualIdent genericsMdl (mkIdentSLoc loc "Rep")) [ty] rep
+
+      wrap s e = app s [e]
+      m1 = wrap "M1"
+      field = m1 . wrap "K1"
+      conTerms c =
+        let (pat, xs) = mkPat c "x$"
+        in (pat, m1 (balanced (atom "U1") field (bin ":*:") xs))
+      sumTerms = balanced [] (\c -> [conTerms c]) combine cs
+      combine ls rs = tag "L1" ls ++ tag "R1" rs
+      tag con = map (\(pat, repr) -> (pat, wrap con repr))
+      x = EVar (mkIdentSLoc loc "x$")
+      emptyCase = ECase x []
+      fromEqns = case sumTerms of
+                   [] -> [eEqn [x] (m1 emptyCase)]
+                   _  -> [eEqn [pat] (m1 repr) | (pat, repr) <- sumTerms]
+      toEqns = case sumTerms of
+                 [] -> [eEqn [m1 x] emptyCase]
+                 _  -> [eEqn [m1 repr] pat | (pat, repr) <- sumTerms]
+      methods = [Fcn (mkIdentSLoc loc "from") fromEqns, Fcn (mkIdentSLoc loc "to") toEqns]
+  unless (all vanilla cs) $ void (cannotDerive lhs egeneric)
+  return [Instance hdr (tyInst : methods) []]
+  where
+    vanilla (Constr vs ctx _ _ _) = null vs && null ctx
 derGeneric _ _ lhs _ e = cannotDerive lhs e
 
 derGeneric1 :: Deriver

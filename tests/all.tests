@@ -142,6 +142,7 @@ DataKinds
 PolyFFI
 TypeFam
 FamilyExports
+GenericRep
 
 # Compiler simplification regressions
 AppDoRet

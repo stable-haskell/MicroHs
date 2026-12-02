@@ -1,0 +1,7 @@
+(True,True)
+("Node","GenericRepTypes","main",False) LL("Empty",Prefix,False) U1
+("Node","GenericRepTypes","main",False) LR("Fields",Prefix,True) (("count",NoSourceUnpackedness,SourceStrict,DecidedStrict):2,(("value",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy):True,("children",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy):[False]))
+("Node","GenericRepTypes","main",False) RL(":@:",Infix RightAssociative 6,False) (("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy):7,("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy):False)
+("Node","GenericRepTypes","main",False) RRL("Other",Prefix,False) U1
+("Node","GenericRepTypes","main",False) RRR("One",Prefix,False) ("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy):True
+("Box","GenericRepTypes","main",True) ("Box",Prefix,True) ("unBox",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy):[7,8]

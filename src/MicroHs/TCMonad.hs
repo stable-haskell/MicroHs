@@ -216,6 +216,7 @@ data Ctx
 
 data TCState = TC {
   moduleName  :: IdentModule,           -- current module name
+  modulePackage :: String,              -- package being built, or main
   unique      :: Int,                   -- unique number
   fixTable    :: FixTable,              -- fixities, indexed by QIdent
   typeTable   :: TypeTable,             -- type symbol table
