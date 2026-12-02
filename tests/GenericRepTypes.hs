@@ -1,6 +1,6 @@
 module GenericRepTypes(Node(..), Box(..), Never) where
 
-import GHC.Generics (Generic)
+import qualified GenericRepClass as G (Generic)
 
 infixr 6 :@:
 
@@ -10,8 +10,9 @@ data Node a
   | Int :@: a
   | Other
   | One a
-  deriving (Eq, Generic)
+  deriving (Eq, G.Generic)
 
-newtype Box = Box { unBox :: [Int] } deriving (Eq, Generic)
+newtype Box = Box { unBox :: [Int] } deriving (Eq, G.Generic)
 
-data Never deriving Generic
+data Never
+deriving stock instance G.Generic Never

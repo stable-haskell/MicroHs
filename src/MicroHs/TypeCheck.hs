@@ -2,7 +2,7 @@
 -- See LICENSE file for full license.
 {-# OPTIONS_GHC -Wno-incomplete-uni-patterns -Wno-unused-imports -Wno-unused-do-bind #-}
 module MicroHs.TypeCheck(
-  typeCheck,
+  typeCheck, derivesGeneric,
   TModule(..), showTModule,
   GlobTables, emptyGlobTables, mergeGlobTables, deleteModuleGlobTables,
   impossible, impossibleShow,
@@ -269,6 +269,35 @@ tModule mn fs ts vs ds bs =
     tseq (TypeExport _ e _:xs) = e `seq` tseq xs
     vseq [] = ()
     vseq (ValueExport _ e:xs) = e `seq` vseq xs
+
+-- Resolve deriving class names through the visible imports, including
+-- restricted imports, re-exports, and qualified aliases.
+derivesGeneric :: GlobTables -> [(ImportSpec, TModule a)] -> EModule -> Bool
+derivesGeneric globs imps (EModule mn _ defs) =
+  mn /= genericsMdl && any needsGeneric (concatMap derivingClasses defs)
+  where
+    genericClass = qualIdent genericsMdl (mkIdent "Generic")
+    visible =
+      [ name
+      | (ImportSpec _ isQual mdl alias _, tm) <- map (filterImports (gFamTable globs)) imps
+      , TypeExport i e _ <- tTypeExps tm
+      , not (isHiddenIdent i), tyQIdent e == genericClass
+      , name <- qualIdent (fromMaybe mdl alias) i : [ i | not isQual ]
+      ]
+    needsGeneric ct = case getAppM (dropForallContext ct) of
+      Just (cls, _) -> unQualIdent cls == mkIdent "Generic" && cls `elem` visible
+      Nothing -> False
+
+    derivingClasses (Data _ _ ds) = concatMap clauseClasses ds
+    derivingClasses (Newtype _ _ ds) = concatMap clauseClasses ds
+    derivingClasses (DataInst _ _ _ _ _ ds) = concatMap clauseClasses ds
+    derivingClasses (StandDeriving strat _ ct) = clauseClasses (Deriving strat [(0, ct)])
+    derivingClasses (Instance _ ms bs) = concatMap derivingClasses (ms ++ bs)
+    derivingClasses _ = []
+
+    clauseClasses (Deriving DerAnyClass _) = []
+    clauseClasses (Deriving DerNewtype _) = []
+    clauseClasses (Deriving _ cs) = map snd cs
 
 filterImports :: forall a . M.Map FamInfo -> (ImportSpec, TModule a) -> (ImportSpec, TModule a)
 filterImports _ it@(ImportSpec _ _ _ _ Nothing, _) = it

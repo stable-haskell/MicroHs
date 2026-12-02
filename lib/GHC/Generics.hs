@@ -38,11 +38,9 @@ import Data.TypeLits(KnownNat(..), KnownSymbol(..), Nat, Symbol)
 -----------------
 -- Imports for 'deriving instance'
 --import Data.Complex
-import Data.Int
 import Data.Monoid
 import Data.Ratio_Type(Ratio(..))
 import Data.Tuple
-import Data.Word
 -----------------
 
 class Generic a where
@@ -659,68 +657,6 @@ instance KnownDecidedStrictness 'DecidedUnpack where
 
 -- deriving Data.Complex causes a cycle.
 -- Maybe break up this module to keep the Rep types in another module?
-
--- Primitive and abstract numeric types are opaque to generic consumers.
--- Keep their existing instances and carry their values as a single leaf.
-instance Generic Char where
-  type Rep Char = Rec0 Char
-  from = K1
-  to = unK1
-
-instance Generic Int where
-  type Rep Int = Rec0 Int
-  from = K1
-  to = unK1
-
-instance Generic Int8 where
-  type Rep Int8 = Rec0 Int8
-  from = K1
-  to = unK1
-
-instance Generic Int16 where
-  type Rep Int16 = Rec0 Int16
-  from = K1
-  to = unK1
-
-instance Generic Int32 where
-  type Rep Int32 = Rec0 Int32
-  from = K1
-  to = unK1
-
-instance Generic Int64 where
-  type Rep Int64 = Rec0 Int64
-  from = K1
-  to = unK1
-
-instance Generic Integer where
-  type Rep Integer = Rec0 Integer
-  from = K1
-  to = unK1
-
-instance Generic Word where
-  type Rep Word = Rec0 Word
-  from = K1
-  to = unK1
-
-instance Generic Word8 where
-  type Rep Word8 = Rec0 Word8
-  from = K1
-  to = unK1
-
-instance Generic Word16 where
-  type Rep Word16 = Rec0 Word16
-  from = K1
-  to = unK1
-
-instance Generic Word32 where
-  type Rep Word32 = Rec0 Word32
-  from = K1
-  to = unK1
-
-instance Generic Word64 where
-  type Rep Word64 = Rec0 Word64
-  from = K1
-  to = unK1
 
 deriving instance Generic Bool
 --deriving instance Generic (Complex a)

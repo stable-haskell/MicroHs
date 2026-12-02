@@ -279,16 +279,24 @@ compileModuleWithHeader appDo flags impt mdl@(EModule _ _ defs) = do
     imported = [ (boot, m) | ImportSpec boot _ m _ _ <- specs ]
   (impMdls, _, tImps) <- unzip3 <$> mapM (uncurry $ compileModuleCached flags) imported
 
+  let imports = zip specs impMdls
+      genericDep = (ImpNormal, genericsMdl)
+  globs <- gets getCacheTables
+  -- Generic deriving needs the full representation interface even when
+  -- the class is brought into scope by a restricted import or re-export.
+  (generic, genericDeps, tGeneric) <-
+    if derivesGeneric globs imports mdl then do
+      (tm, _, t) <- uncurry (compileModuleCached flags) genericDep
+      let spec = ImportSpec ImpNormal True genericsMdl (Just genericsAlias) Nothing
+      return ([(spec, tm)], [genericDep | genericDep `notElem` imported], t)
+    else
+      return ([], [], 0)
+
   t3 <- liftIO getTimeMilli
   cash <- get
-  let
-    -- Deriving uses the full representation interface even when Generic
-    -- is imported through a re-export or a restricted import list.
-    genericImport = ImportSpec ImpNormal True genericsMdl (Just genericsAlias) Nothing
-    generic = maybe [] (\tm -> [(genericImport, tm)]) (lookupCache genericsMdl cash)
-    localFlags = flags { applicativeDo = fromMaybe (applicativeDo flags) appDo }
-    (tmdl, glob', syms, tcstate) =
-      typeCheck localFlags (getCacheTables cash) impt (zip specs impMdls ++ generic) mdl
+  let localFlags = flags { applicativeDo = fromMaybe (applicativeDo flags) appDo }
+      (tmdl, glob', syms, tcstate) =
+        typeCheck localFlags (getCacheTables cash) impt (imports ++ generic) mdl
   modify $ setCacheTables glob'
   dumpIf flags Dtypecheck $
     liftIO $ putStrLn $ "type checked:\n" ++ showTModule showEDefs tmdl ++ "-----\n"
@@ -297,9 +305,9 @@ compileModuleWithHeader appDo flags impt mdl@(EModule _ _ defs) = do
   t4 <- liftIO getTimeMilli
 
   let tThis = t4 - t3
-      tImp = sum tImps
+      tImp = sum tImps + tGeneric
 
-  return ((dmdl, syms, imported, tThis, tImp), tcstate)
+  return ((dmdl, syms, imported ++ genericDeps, tThis, tImp), tcstate)
 
 compileToCombinators :: TModule [LDef] -> TModule [LDef]
 compileToCombinators dmdl =
