@@ -1,0 +1,3 @@
+[EQ,LT,LT,LT,GT,EQ,LT,LT,GT,GT,EQ,LT,GT,GT,GT,EQ]
+[("Red",1,True),("Green",2,True),("Blue",3,True),("White",4,True)]
+(Timestamp 4294967297,[Timestamp 4294967296,Timestamp 4294967297,Timestamp 4294967298])

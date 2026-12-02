@@ -309,19 +309,26 @@ mkHdrWithTyVarConstraint _ lhs@(_, iks) cs cls tyVarConstraint = do
 
 -- instance header for Functor, Foldable, Traversable
 mkHdr1 :: StandM -> LHS -> [Constr] -> EConstraint -> T EConstraint
-mkHdr1 (Just (ctx, _)) _ _ _ = return ctx
-mkHdr1 _ lhs@(_, iks) cs cls = do
+mkHdr1 mctx lhs cs = mkHdr1WithFields mctx lhs [(evs, conFieldTys c) | c@(Constr evs _ _ _ _) <- cs]
+
+mkHdr1WithFields :: StandM -> LHS -> [([IdKind], [EType])] -> EConstraint -> T EConstraint
+mkHdr1WithFields (Just (ctx, _)) _ _ _ = return ctx
+mkHdr1WithFields _ lhs@(_, iks) fields cls = do
   ty' <- mkLhsTy 1 lhs
   let tvar = idKindIdent $ last iks               -- safe, because iks is non-null when calling mkHdr1
       ctys :: [EType]                             -- All top level types used by the constructors.
       ctys = nubBy eqEType [ tt
-                           | c@(Constr evs _ _ _ _) <- cs
-                           , t <- conFieldTys c
+                           | (evs, ts) <- fields
+                           , t <- ts
                            , tt <- mkCtx t
                            , not (tt `eqEType` ty')
                            , not $ null $ freeTyVars [tt] \\ map idKindIdent evs
                            ]
       mkCtx :: EType -> [EType]
+      mkCtx (EForall _ qs t) =
+        [ c | c <- mkCtx t, all (`notElem` freeTyVars [c]) (map idKindIdent qs) ]
+      mkCtx t | Just (_, r) <- getImplies t = mkCtx r
+      mkCtx t | unIdent (getAppCon cls) == "Data.Functor.Functor", Just (_, r) <- getArrow t = mkCtx r
       mkCtx t =
         case getExprTuple t of
           Just ts -> concatMap mkCtx ts
@@ -419,14 +426,25 @@ derOrd mctx 0 lhs cs eord = do
         in  [eEqn [xp, yp] $ if null xs then eEQ else foldr1 eComb $ zipWith eCompare xs ys
             ,eEqn [xp, eDummy] eLT
             ,eEqn [eDummy, yp] eGT]
-      eqns = if null cs then [eEqn [eDummy, eDummy] eEQ] else concatMap mkEqn cs
+      iToInt = mkIdentSLoc loc "toInt$"
+      x = EVar (mkIdentSLoc loc "x$")
+      y = EVar (mkIdentSLoc loc "y$")
+      (eqns, extra)
+        | null cs = ([eEqn [eDummy, eDummy] eEQ], [])
+        | all isNullary cs =
+            ([eEqn [x, y] $ eApp2 intCompare (eAppI iToInt x) (eAppI iToInt y)],
+             [Fcn iToInt (fromEnumEqns loc cs)])
+        | otherwise = (concatMap mkEqn cs, [])
+      -- PrimIntCompare is also used when deriving Ord in Data.Ord itself,
+      -- before the Ord Int dictionary is in scope.
+      intCompare = ELit loc (LPrim (POther "icmp"))
       iCompare = mkIdentSLoc loc "compare"
       eCompare = eAppI2 (mkBuiltin loc "compare")
       eComb = eAppI2 (mkBuiltin loc "<>")
       eEQ = EVar $ mkBuiltin loc "EQ"
       eLT = EVar $ mkBuiltin loc "LT"
       eGT = EVar $ mkBuiltin loc "GT"
-      inst = Instance hdr [Fcn iCompare eqns] []
+      inst = Instance hdr [Fcn iCompare eqns] extra
 --  traceM $ showEDefs [inst]
   return [inst]
 derOrd _ _ lhs _ e = cannotDerive lhs e
@@ -674,13 +692,29 @@ derData mctx _ lhs@(utyname, _) cs edata = do
     eK = EVar $ mkI "k$"
     eZ = EVar $ mkI "z$"
     eC = EVar $ mkI "c$"
+    enum = not (null cs) && all plainNullary cs
+      where plainNullary c@(Constr evs ctx _ _ _) = null evs && null ctx && isNullary c
+    eX = EVar (mkIdentSLoc loc "x$")
+    iToInt = mkI "toInt$"
+    iValues = mkI "values$"
+    enumDefs =
+      [ Fcn iToInt (fromEnumEqns loc cs)
+      , Fcn iValues [eEqn [] $ eList [EVar name | Constr _ _ name _ _ <- cs]]
+      ]
+    at = eAppI2 (mkB "!!")
     gfoldlDef = Fcn (mkI "gfoldl") $ map con cs
       where con c@(Constr _ _ name _ _) = eEqn [eK, eZ, p] $ foldl (eApp2 eK) (EApp eZ (EVar name)) xs
                                           where (p, xs) = mkPat c "x$"
-    gunfoldDef = Fcn (mkI "gunfold") [eEqn [eK, eZ, eC] $ ECase (eAppI iConstrIndex eC) $ zipWith con [1..] cs]
-      where con k (Constr _ _ name _ eflds) = (lit $ LInt k, oneAlt $ foldr EApp (EApp eZ (EVar name)) (replicate n eK))
-                                              where n = either length length eflds
-    toConstrDef = Fcn (mkI "toConstr") $ zipWith con cs eConDefs
+    gunfoldDef = Fcn (mkI "gunfold") [eEqn [eK, eZ, eC] rhs]
+      where
+        index = eAppI iConstrIndex eC
+        rhs | enum = EApp eZ $ at (EVar iValues) $ eAppI2 (mkB "-") index (lit $ LInt 1)
+            | otherwise = ECase index $ zipWith con [1..] cs
+        con k (Constr _ _ name _ eflds) = (lit $ LInt k, oneAlt $ foldr EApp (EApp eZ (EVar name)) (replicate n eK))
+                                          where n = either length length eflds
+    toConstrDef = Fcn (mkI "toConstr") $
+      if enum then [eEqn [eX] (at (EVar iConstrs) (eAppI iToInt eX))]
+              else zipWith con cs eConDefs
       where con c e = eEqn [fst $ mkPat c "x$"] e
     dataTypeOfDef = Fcn (mkI "dataTypeOf") [eEqn [eDummy] $ EVar iTyDef]
     hdrCtxs :: EType -> [EConstraint]
@@ -711,7 +745,11 @@ derData mctx _ lhs@(utyname, _) cs edata = do
                 | otherwise = []
                     where mk s = [Fcn (mkI $ "dataCast" ++ s) [eEqn [] $ EVar $ mkB $ "gcast" ++ s]]
     iTyDef = mkI "ty$"
-    tyDef = Fcn iTyDef [ eEqn [] $ eAppI2 iMkDataType (str tyname) (eList eConDefs) ]
+    iConstrs = mkI "constrs$"
+    tyDef = Fcn iTyDef [eEqn [] $ eAppI2 iMkDataType (str tyname) (EVar iConstrs)]
+    constrsDef = Fcn iConstrs [eEqn [] $ eList entries]
+      where entries | enum = zipWith constrInfo [1..] cs
+                    | otherwise = eConDefs
     iConDefs = [ mkI $ "con$" ++ show i | i <- [1 .. length cs] ]
     eConDefs = map EVar iConDefs
     constrInfo k (Constr _ _ name infx eflds) =
@@ -725,7 +763,9 @@ derData mctx _ lhs@(utyname, _) cs edata = do
 
     mdefs = (if null cs then [] else [gfoldlDef, gunfoldDef, toConstrDef]) ++
             dataCastDef ++ [dataTypeOfDef]
-    edefs = tyDef : zipWith3 (\ k i c -> Fcn i [eEqn [] $ constrInfo k c]) [1..] iConDefs cs
+    edefs = tyDef : constrsDef :
+      if enum then enumDefs
+              else zipWith3 (\ k i c -> Fcn i [eEqn [] $ constrInfo k c]) [1..] iConDefs cs
     inst = Instance hdr mdefs edefs
 --  traceM (show inst)
   return [inst]
@@ -734,38 +774,41 @@ derData mctx _ lhs@(utyname, _) cs edata = do
 
 derFunctor :: Deriver
 derFunctor mctx 1 lhs@(_, tyvs@(_:_)) cs efunctor = do
-  hdr <- mkHdr1 mctx lhs cs efunctor
-  let loc = getSLoc efunctor
-      var = idKindIdent (last tyvs)
-      eqns = map mkEqn cs
-      mkEqn c@(Constr _ _ con _ _) =
-        let (xp, xs) = mkPat c "x$"
-            ts = conFieldTys c
-            rhs = eApps (EVar con) $ zipWith EApp (map (mkFmap eF) ts) xs
-        in  eEqn [EVar iF, xp] rhs
+  syns <- gets synTable
+  let fields = [ (evs, map (expandSyn' syns) (conFieldTys c)) | c@(Constr evs _ _ _ _) <- cs ]
+  hdr <- mkHdr1WithFields mctx lhs fields efunctor
+  eqns <- zipWithM mkEqn cs (map snd fields)
+  return [Instance hdr [Fcn (mkIdentSLoc loc "fmap") eqns] []]
+  where
+    loc = getSLoc efunctor
+    var = idKindIdent (last tyvs)
+    eF = EVar (mkIdentSLoc loc "f$")
 
-      mkFmap :: Expr -> EType -> Expr    -- result has type a->a
-      mkFmap _ t | var `notElem` freeTyVars [t] = eId
-      mkFmap f t =
-        case getExprTuple t of
-          Just ts ->
-            let fs = map (mkFmap eF) ts
-                ft = mkBuiltin loc ("fmapTuple" ++ show (length ts))
-            in  eApps (EVar ft) fs
-          Nothing ->
-            case getAppM t of
-              Just (con, []) | con == var -> f
-              Just (_, ts@(_:_)) -> eFmap (mkFmap f (last ts))
-              _ -> eId
+    mkEqn c@(Constr _ _ con _ _) ts = do
+      let (xp, xs) = mkPat c "x$"
+      fs <- zipWithM mapField ts xs
+      return (eEqn [eF, xp] (tApps con fs))
 
-      iF = mkIdentSLoc loc "f"
-      eF = EVar iF
-      eId = EVar (mkBuiltin loc "id")
-      iFmap = mkIdentSLoc loc "fmap"
-      eFmap = eAppI (mkBuiltin loc "fmap")
-      inst = Instance hdr [Fcn iFmap eqns] []
-  --traceM $ showEDefs [inst]
-  return [inst]
+    varies t = var `elem` freeTyVars [t]
+
+    mapField t x | not (varies t) = return x
+    mapField (EForall _ _ t) x = mapField t x
+    mapField t x | Just (_, r) <- getImplies t = mapField r x
+    mapField t x | Just (a, r) <- getArrow t, not (varies a) = do
+      v <- EVar <$> newIdent loc "arg"
+      eLam [v] <$> mapField r (EApp x v)
+    mapField t x | Just ts <- getExprTuple t = do
+      vs <- mapM (\_ -> EVar <$> newIdent loc "arg") ts
+      ys <- zipWithM mapField ts vs
+      return (ECase x [(ETuple vs, oneAlt (ETuple ys))])
+    mapField t x =
+      case getAppM t of
+        Just (v, []) | v == var -> return (EApp eF x)
+        Just (con, ts@(_:_)) | not (varies (tApps con (init ts))) -> do
+          v <- EVar <$> newIdent loc "arg"
+          f <- eLam [v] <$> mapField (last ts) v
+          return (eAppI2 (mkBuiltin loc "fmap") f x)
+        _ -> tcError loc ("Cannot derive Functor through field type " ++ showEType t)
 derFunctor _ _ lhs _ e = cannotDerive lhs e
 
 --------------------------------------------

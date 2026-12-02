@@ -18,6 +18,7 @@ module Mhs.Builtin(
   module Data.Function,
   module Data.Functor,
   module Data.Ix,
+  (!!),
   module Data.Ord,
   module Data.Num,
   module Data.Records,
@@ -59,6 +60,7 @@ import Data.Fractional(Fractional(fromRational))
 import Data.Function((.), id, flip)
 import Data.Functor(Functor(..), (<$>))
 import Data.Ix(Ix(range, unsafeIndex, inRange, unsafeRangeSize))
+import Data.List((!!))
 import Data.Ord(Ord(..), Ordering(..))
 import Data.Num(Num((+), (-), (*), fromInteger, negate))
 import Data.Proxy(Proxy(..))

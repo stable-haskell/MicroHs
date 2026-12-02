@@ -146,6 +146,8 @@ AppDoRet
 AppDoZip
 BigTuple
 BootHsBoot
+DeriveEnumData
+DeriveFunctor
 EmptyConstraint
 GatherAssoc
 HideEQ
