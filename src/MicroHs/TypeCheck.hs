@@ -24,6 +24,7 @@ import Data.Char
 import Data.Function
 import Data.List
 import Data.Maybe
+import Data.Traversable(traverse)
 import MicroHs.Builtin
 import MicroHs.Deriving
 import MicroHs.EncodeData(maxConstructors, maxFields)
