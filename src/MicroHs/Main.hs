@@ -278,9 +278,11 @@ mainNoCode flags amns = do
     putStrLn "Building"
   let mns = map mkIdent amns
   t1 <- getTimeMilli
-  cash <- compileMany flags mns emptyCache
+  cash0 <- getCached flags
+  cash <- compileMany flags mns cash0
   let mdls = getCompMdls cash
-  force mdls `seq` putStrLn "No code generated"
+  force mdls `seq` maybeSaveCache flags cash
+  putStrLn "No code generated"
   t2 <- getTimeMilli
   when (verbose flags > 0) $
     putStrLn $ "Build time " ++ show (t2 - t1) ++ " ms"
