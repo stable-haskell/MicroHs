@@ -2600,7 +2600,7 @@ tcDataInst heads isNew vksDecl i pats cs ds = do
       tcError (getSLoc pats) $ "quantified variable not used in left-hand side: " ++
         unwords (map showIdent unused)
     return (allDecl', pats'', cs')
-  forM_ heads $ \ hs -> checkAssocInst hs qfam fi pats'
+  maybe (pure ()) (\ hs -> checkAssocInst hs qfam fi pats') heads
   syn <- newIdent (getSLoc i) (unIdent (unQualIdent qfam) ++ "$DInst")
   mn <- gets moduleName
   -- Register the family equation D pats ~> D$DInst$N args (with overlap
