@@ -8,7 +8,7 @@ type family Open a
 data family Box a
 data instance Box Bool = BoolBox Bool
 
-class Node a where
+class Ord (Key a) => Node a where
   type Key a
   type Key a = Maybe a
   type Payload a b

@@ -3,7 +3,7 @@ module HidePun(main) where
 
 import HidePunAux hiding (Foo)
 import qualified HidePunAux as TypeOnly hiding (Foo())
-import Prelude (IO, print)
+import Prelude (IO, Eq, Show, print)
 
 data Foo = Foo deriving (Eq, Show)
 
