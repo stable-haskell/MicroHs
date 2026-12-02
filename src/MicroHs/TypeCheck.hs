@@ -2413,6 +2413,7 @@ tcClosedEqn qfam paramKs resK (TypeEqn vks pats rhs) =
 tcTypeInst :: [IdKind] -> Ident -> [EType] -> EType -> T EDef
 tcTypeInst vks i pats rhs = do
   (qfam, fi) <- lookupVisibleFam i
+  rejectTopLevelAssoc i qfam fi
   eqn <- tcOpenFamEqn vks qfam fi pats rhs
   registerTypeInst qfam eqn
   return (TypeInst vks qfam (famEqnPats eqn) (famEqnRhs eqn))
@@ -2633,6 +2634,7 @@ dataInstanceTypes mn ft = M.fromList
 tcDataInst :: Maybe [(Ident, [EType])] -> Bool -> [IdKind] -> Ident -> [EType] -> [Constr] -> [Deriving] -> T EDef
 tcDataInst heads isNew vksDecl i pats cs ds = do
   (qfam, fi) <- lookupVisibleFam i
+  when (isNothing heads) $ rejectTopLevelAssoc i qfam fi
   case baseFamFlavor fi of
     DataFamily -> return ()
     OpenTypeFam -> tcError (getSLoc i) $
@@ -2769,6 +2771,14 @@ tcInstanceFams ct ms bs = do
         DataFam (fam, _) _ ->
           tcError (getSLoc fam) "family declaration in instance body"
         _ -> return (b : xs, ds, fs)
+
+rejectTopLevelAssoc :: Ident -> Ident -> FamInfo -> T ()
+rejectTopLevelAssoc i qfam fi =
+  case familyAssoc fi of
+    Nothing -> return ()
+    Just assoc ->
+      tcError (getSLoc i) $ "associated family instance for " ++ showIdent qfam ++
+        " must appear inside an instance of " ++ showIdent (famOwner assoc)
 
 checkAssocInst :: [(Ident, [EType])] -> Ident -> FamInfo -> [EType] -> T ()
 checkAssocInst heads qfam fi pats =

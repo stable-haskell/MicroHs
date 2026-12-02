@@ -1,0 +1,5 @@
+./Error117.hs:6:15: error: associated family instance for Error117.F must appear inside an instance of Error117.C
+  |
+6 | type instance F Int = Bool
+  |               ^
+

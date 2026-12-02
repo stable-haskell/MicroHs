@@ -1,0 +1,5 @@
+./Error118.hs:6:15: error: associated family instance for Error118.D must appear inside an instance of Error118.C
+  |
+6 | data instance D Int = DInt
+  |               ^
+
