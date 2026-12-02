@@ -87,13 +87,13 @@ loadEmbedded flags ach =
 getCached :: Flags -> IO Cache
 getCached flags | not (readCache flags) = return emptyCache
 getCached flags = do
-  mcash <- loadCached mhsVersion (cacheName flags)
+  mcash <- loadCached mhsVersion (applicativeDo flags) (cacheName flags)
   case mcash of
     NoCacheFile ->
       return emptyCache
     OtherCompiler -> do
       when (verbosityGT flags 0) $
-        putStrLn $ "Ignoring saved cache " ++ show (cacheName flags) ++ ", it was written by another compiler"
+        putStrLn $ "Ignoring saved cache " ++ show (cacheName flags) ++ ", its compiler version, cache format or options differ"
       return emptyCache
     LoadedCache cash -> do
       when (loading flags || verbosityGT flags 0) $
@@ -105,7 +105,7 @@ maybeSaveCache flags cash =
   when (writeCache flags) $ do
     when (verbosityGT flags 0) $
       putStrLn $ "Saving cache " ++ show (cacheName flags)
-    saveCache mhsVersion (cacheName flags) cash
+    saveCache mhsVersion (applicativeDo flags) (cacheName flags) cash
 
 -- Load the real modules for imported boot modules.
 -- Doing so can result in more boot imports, so we recurse.
@@ -258,7 +258,7 @@ compileModule flags impt mn pathfn file = do
       c' <- get
       when (writeCache flags && null (getBoots c') &&
             (hadBoots || length (cachedNonPkgModuleNames c') `rem` 120 == 0)) $
-        liftIO $ saveCache mhsVersion (cacheName flags) (clearWorking c')
+        liftIO $ saveCache mhsVersion (applicativeDo flags) (cacheName flags) (clearWorking c')
     ImpBoot   -> return ()
   -- It is possible to do a GC with reductions (System.Mem.performGCWithReduction)
   -- here, after the first module has been compiled.  By then many CAFs and partial

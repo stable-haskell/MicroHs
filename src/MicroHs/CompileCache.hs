@@ -153,20 +153,22 @@ addPackage mf p c = c{
 -- must not be read.
 -- Change cacheFormat when the layout of the cache changes.
 cacheFormat :: Int
-cacheFormat = 1
+cacheFormat = 2
 
--- The first line of the cache file, for a compiler version.
-cacheHeader :: String -> BS.ByteString
-cacheHeader version = BS.pack $ "MicroHs cache, compiler " ++ version ++ ", format " ++ show cacheFormat ++ "\n"
+-- The first line of the cache file, for a compiler version and CLI default.
+cacheHeader :: String -> Bool -> BS.ByteString
+cacheHeader version appDo = BS.pack $
+  "MicroHs cache, compiler " ++ version ++ ", format " ++ show cacheFormat ++
+  (if appDo then ", -XApplicativeDo" else "") ++ "\n"
 
 -- Write the cache atomically: fully write a temporary file, then
 -- rename it over the destination, so an interrupt or crash can never
 -- leave a truncated cache behind.
-saveCache :: String -> FilePath -> Cache -> IO ()
-saveCache version fn cash = do
+saveCache :: String -> Bool -> FilePath -> Cache -> IO ()
+saveCache version appDo fn cash = do
   let tmp = fn ++ ".tmp"
   h <- openBinaryFile tmp WriteMode
-  BS.hPut h (cacheHeader version)
+  BS.hPut h (cacheHeader version appDo)
   hSerialize h (forceCache cash)
   hClose h
   renameFile tmp fn
@@ -176,15 +178,15 @@ data LoadedCache
   | OtherCompiler                       -- the cache was written by another compiler
   | LoadedCache Cache
 
-loadCached :: String -> FilePath -> IO LoadedCache
-loadCached version fn = do
+loadCached :: String -> Bool -> FilePath -> IO LoadedCache
+loadCached version appDo fn = do
   mhin <- openBinaryFileM fn ReadMode
   case mhin of
     Nothing ->
       return NoCacheFile
     Just hin -> do
       bs <- BS.hGetContents hin
-      let hdr = cacheHeader version
+      let hdr = cacheHeader version appDo
       if hdr `BS.isPrefixOf` bs then
         LoadedCache <$> readSerializedBS (BS.drop (BS.length hdr) bs)
       else
